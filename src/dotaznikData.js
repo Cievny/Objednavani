@@ -261,6 +261,49 @@ function anam(E){
   sec('Cieľ pacientky',[v('q35')]);
   return P.join('\n');
 }
+
+// ---------- klasifikácia SVP (Meissner a kol., J Vasc Surg Venous Lymphat Disord 2021) ----------
+// Z dotazníka sa dá navrhnúť len S (príznaky) a anamnestické V; „venózny pôvod" príznakov
+// potvrdzuje lekár a V/P sa doplní z vyšetrenia a zobrazenia. Definície:
+//  S0 bez príznakov PeVD · S1 renálne príznaky venózneho pôvodu · S2 chronická panvová bolesť
+//  venózneho pôvodu (CPP podľa ACOG, typicky > 6 mesiacov) · S3a lokálne príznaky z vulvárnych
+//  varixov (bolesť, svrbenie, krvácanie, povrchová tromboflebitída) · S3b lokálne príznaky
+//  z nesafénových varixov panvového pôvodu (zadná/vnútorná strana stehna, sedací nerv);
+//  generalizovaná ťažoba a opuch nôh patria do CEAP · S3c venózna klaudikácia.
+//  V0 bez varixov · V1 renálne hilové · V2 panvové (≥ 5 mm) · V3a genitálne · V3b panvového
+//  pôvodu na DK. P = anatomický segment, hemodynamika (R/O), etiológia (T/NT/C).
+function svpEval(){
+  const s=[],v=[];
+  const pelvic=anyOf('q2',[0,1,2]);
+  const hema=anyOf('q16',[7,8]),flank=has('q2',4);
+  if(hema||flank)s.push({c:'S1',d:[flank&&'bolesť v ľavom boku',hema&&'hematúria'].filter(Boolean).join(' + ')+'; venózny pôvod len pri potvrdenej kompresii ĽRV, hematúria je aj varovný príznak',q:true});
+  if(pelvic||S.q1!=null){
+    if(S.q1>=2)s.push({c:'S2',d:`chronická panvová bolesť (${QM.q1.o[S.q1]})${pelvic?'':', lokalizácia v panve neoznačená'}; venózny pôvod potvrdiť`,q:!pelvic});
+    else if(S.q1!=null)s.push({c:'S2',d:`trvanie ${QM.q1.o[S.q1]} — kratšie, než typicky zodpovedá chronickej panvovej bolesti (> 6 mesiacov)`,q:true});
+  }
+  const gen=anyOf('q11',[0,1]),thigh=anyOf('q11',[2,3]);
+  const genSym=has('q2',6)||is('q11c',1);
+  if(gen&&genSym)s.push({c:'S3a',d:`varixy ${['vulvy','hrádze'].filter((_,i)=>has('q11',i)).join(' a ')} s lokálnymi ťažkosťami (${[has('q2',6)&&'bolesť pošvy/hrádze',is('q11c',1)&&'premenštruačne bolia/zväčšujú sa'].filter(Boolean).join(', ')})`});
+  const thSym=anyOf('q2',[8,9])||(is('q11c',1)&&!gen);
+  if(thigh&&thSym)s.push({c:'S3b',d:`varixy ${['zadku','zadnej/vnútornej strany stehna'].filter((_,i)=>has('q11',i+2)).join(' a ')} s lokálnou bolesťou`});
+  if(has('q13',4))s.push({c:'S3c',d:'venózna klaudikácia (napätie pri chôdzi, ustupuje po elevácii)'});
+  if(has('q23',5))v.push({c:'V2',d:'panvové varixy zistené v minulosti (podľa pacientky)'});
+  if(gen)v.push({c:'V3a',d:`varixy ${['vulvy','hrádze'].filter((_,i)=>has('q11',i)).join(' a ')} (anamnesticky)`});
+  if(thigh)v.push({c:'V3b',d:`varixy ${['zadku','zadnej/vnútornej strany stehna'].filter((_,i)=>has('q11',i+2)).join(' a ')} (anamnesticky)`});
+  const join=(arr,L)=>arr.length?L+arr.map(x=>x.c.slice(1)).join(','):'';
+  const sCode=s.length?join(s.filter(x=>!x.q),'S')||'':'';
+  const sQ=s.filter(x=>x.q).map(x=>x.c+'?');
+  const code=[(sCode||(s.length?'':'S0?'))+(sQ.length?(sCode?' ':'')+'('+sQ.join(', ')+')':''),join(v,'V')||'V[DOPLNIŤ]','P[DOPLNIŤ]'].filter(Boolean).join(' ');
+  return {s,v,code,none:!s.length};
+}
+function svpTxt(Z){
+  const L=['Klasifikácia SVP — návrh z dotazníka (na potvrdenie lekárom): '+Z.code];
+  Z.s.forEach(x=>L.push(`- ${x.c}${x.q?'?':''}: ${x.d}`));
+  if(Z.none)L.push('- S: z dotazníka bez príznakov zaraditeľných do S1–S3 (S0 len ak lekár vylúči PeVD)');
+  Z.v.forEach(x=>L.push(`- ${x.c}: ${x.d}`));
+  L.push('- V: doplniť z klinického vyšetrenia a zobrazenia (V1 renálne hilové, V2 panvové ≥ 5 mm); P: anatomický segment (LRV, GV, CIV/EIV/IIV, PELV), R/O, T/NT/C po zobrazení');
+  return L.join('\n');
+}
 function evalTxt(E){
   const L=[],f=a=>a.map(x=>`- ${x.t}${x.d?': '+x.d:''}`).join('\n');
   L.push('VYHODNOTENIE DOTAZNÍKA');
@@ -298,8 +341,8 @@ export function progress(state){
 export function missingNumbers(state){return Q.filter(q=>q.n&&isVisible(q,state)&&!isAnswered(q,state)).map(q=>q.n)}
 // vyhodnotenie (kľúč pre lekára) a text do správy; meta: {birthYear, submittedAt, orderId}
 const withMeta=(answers,meta={})=>({...(answers||{}),by:meta.birthYear??null,fill:(meta.submittedAt||'').slice(0,10),pid:meta.orderId||''});
-export function evaluate(answers,meta){return withState(withMeta(answers,meta),()=>{const E=evalAll();return {...E,age:E.A,bmi:E.B}})}
-export function reportText(answers,meta){return withState(withMeta(answers,meta),()=>{const E=evalAll();return anam(E)+'\n\n'+evalTxt(E)})}
+export function evaluate(answers,meta){return withState(withMeta(answers,meta),()=>{const E=evalAll();return {...E,age:E.A,bmi:E.B,svp:svpEval()}})}
+export function reportText(answers,meta){return withState(withMeta(answers,meta),()=>{const E=evalAll();return anam(E)+'\n\n'+svpTxt(svpEval())+'\n\n'+evalTxt(E)})}
 
 // ---------- dáta (dotaznik-001) ----------
 // Demo režim (bez databázy): localStorage — kľúče podľa objednávky.

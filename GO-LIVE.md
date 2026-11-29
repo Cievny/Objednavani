@@ -43,6 +43,13 @@ treba dokončiť body nižšie.
       v `src/triaz.js`) a odpoveď obsahuje odkaz `objednanie.cievny.sk/angio1/?v=<id>` — pacient má vyšetrenie
       v objednávaní vybrané (`#/angio1/vysetrenie/<id>`, ostatné ostávajú na výber). Názvy, popisy, dĺžku
       a žiadanku upravíte v správe ambulancie → Cenník.
+- [ ] **v141 — vyšetrenie „Dlhodobá bolesť v podbrušku a panve" + klasifikácia SVP v dotazníku (29. 11. 2026) — len beta:**
+      spustiť `supabase/angio-panva-001.sql` (po angio-konzultacie-001; idempotentné; editor ukáže `ANGIO-PANVA-001 OK`
+      a zoznam lekárov, ktorí vyšetrenie ponúkajú — má tam byť len MUDr. Lukáš Vincze; lekár s prázdnym zoznamom
+      vyšetrení robí všetko, teda aj toto). Vyšetrenie `ang_k_panva` bez žiadanky, 20 min, priradené len lekárovi
+      „MUDr. Lukáš Vincze…"; téma „panva" z konzultácií naň odkazuje. Vyhodnotenie dotazníka a text do správy
+      majú navyše návrh klasifikácie SVP (Meissner 2021): S z príznakov, V len anamnesticky, P na doplnenie po
+      zobrazení; „?" = len pravdepodobné (napr. S1 pri hematúrii/bolesti v ľavom boku, S2 pri trvaní < 6 mesiacov).
 - [ ] **v139 — dotazník pred vyšetrením (panvová bolesť) k objednávke angio ambulancie (28. 11. 2026) — len beta:**
       spustiť `supabase/dotaznik-001.sql` (po konzultacie-001 a audit-vlna10-001; idempotentné; editor ukáže
       `DOTAZNIK-001 OK`). Personál v karte objednávky klikne „Poslať dotazník (SMS + e-mail)" (alebo zobrazí QR kód /

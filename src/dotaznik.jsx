@@ -293,6 +293,15 @@ export function QuestionnaireReport({ data }) {
         <span className="text-sm text-muted">vek {E.age ?? "—"} · BMI {E.bmi ? E.bmi.toFixed(1).replace(".", ",") : "—"} · venózne znaky {E.ven.length} · vyplnené {fmtDT(data.submittedAt)}</span>
       </div>
       <p className="text-xs text-muted">Kľúč pre lekára. Dotazník nie je validovaný diagnostický test a nemá skóre ani prah. Hmatnú rezistenciu overiť vyšetrením.</p>
+      <div className="rounded-lg border border-brand/30 bg-brand/5 px-3 py-2">
+        <h4 className="text-sm font-semibold text-brand-dark">Klasifikácia SVP — návrh z dotazníka</h4>
+        <p className="text-lg font-semibold text-ink tabular-nums mt-0.5" data-testid="q-svp">{E.svp.code}</p>
+        <ul className="text-sm text-ink mt-1 space-y-0.5">
+          {E.svp.s.map((x) => <li key={x.c}><b>{x.c}{x.q ? "?" : ""}</b> {x.d}</li>)}
+          {E.svp.v.map((x) => <li key={x.c}><b>{x.c}</b> {x.d}</li>)}
+        </ul>
+        <p className="text-xs text-muted mt-1">Meissner a kol., J Vasc Surg Venous Lymphat Disord 2021. Venózny pôvod príznakov potvrdzuje lekár; V doplniť z vyšetrenia a zobrazenia (V1, V2 ≥ 5 mm), P (segment, R/O, T/NT/C) po zobrazení. Otáznik = len pravdepodobné.</p>
+      </div>
       <div><h4 className="text-sm font-semibold text-brand-dark mb-1">Varovné príznaky — riešiť pred úvahou o embolizácii</h4><Items items={E.red} empty="Pacientka žiadny neuviedla." />{E.ctx.length > 0 && <div className="mt-2"><Items items={E.ctx} empty="" /></div>}</div>
       <div><h4 className="text-sm font-semibold text-brand-dark mb-1">Anamnestické znaky venózneho pôvodu</h4><Items items={E.ven} empty="Žiadne z položiek kľúča." /></div>
       <div><h4 className="text-sm font-semibold text-brand-dark mb-1">Skríning nevenóznych príčin</h4><p className="text-xs text-muted mb-1">Prahy z validačných štúdií jednotlivých nástrojov; pozitívny skríning venóznu príčinu nevylučuje.</p><Items items={E.scr} empty="" /></div>

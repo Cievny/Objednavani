@@ -378,7 +378,7 @@ export const TOPIC_EXAM = {
   aneuryzma: "ang_k_aneuryzma",
   renalne: "ang_k_renalne",
   malformacia: "ang_k_avm",
-  panva: "ang_prve",           // kompresia ciev v brušnej dutine
+  panva: "ang_k_panva",        // bolesť v panve – panvové žily (angio-panva-001)
   prsty: "ang_pqdggmxd",       // Prvé cievne vyšetrenie
   ine: "ang_pqdggmxd",
 };
