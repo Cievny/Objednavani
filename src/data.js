@@ -209,8 +209,15 @@ export function useAuth() {
     setRoleError("");
     const { data, error } = await supabase.from("staff_roles").select("role, doctor_name").eq("user_id", userId).maybeSingle();
     if (error) { setRoleError(error.message || "Nepodarilo sa overiť rolu."); setRole(null); return; }
-    setRole(data?.role || "none");
-    setDoctorName(data?.doctor_name || "");
+    if (data?.role) { setRole(data.role); setDoctorName(data.doctor_name || ""); return; }
+    // Riadok s rolou nevidno: buď účet rolu nemá, alebo je v databáze zapnuté vynútenie
+    // druhého faktora (mfa_enforce) a kód ešte nebol zadaný — vtedy tabuľka pred zadaním
+    // kódu nevydá nič. Rolu preto vráti funkcia my_role(), aby aplikácia vedela vypýtať kód
+    // (bez toho by napísala „účet nemá pridelenú rolu“ a nikto by sa neprihlásil).
+    const [r, d] = await Promise.all([supabase.rpc("my_role"), supabase.rpc("my_doctor")]);
+    const viaRpc = !r.error && typeof r.data === "string" ? r.data : "";
+    setRole(viaRpc || "none");
+    setDoctorName(viaRpc && !d.error && typeof d.data === "string" ? d.data : "");
   }, [userId]);
   useEffect(() => {
     if (!supabase) return;

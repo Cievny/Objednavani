@@ -35,7 +35,23 @@ treba dokončiť body nižšie.
 
 ## 3. Supabase — nastavenia a skripty
 
-- [ ] **v140 — vyšetrenia v Angiologickej ambulancii č. 1 podľa tém z konzultácií (28. 11. 2026):** spustiť
+- [ ] **v142 — opravy z bezpečnostného auditu nových častí (29. 11. 2026):** spustiť `supabase/zabezpecenie-002.sql`
+      (po zabezpecenie-001, ct-zasobnik-001 a konzultacie-004; idempotentné; editor ukáže `ZABEZPECENIE-002 OK | 7 | off`).
+      Audit: konzultácie, CT pre lekárov + zásobník, dotazník angio ambulancie (kód, databáza na kópii, práva overené
+      na ostrej len na čítanie). Skript: (1) presun CT termínu prejde len s rodným číslom, ktoré lekár v tom istom
+      prihlásení vyhľadal — dovtedy sa r.č. dalo hádať bez limitu (neúspešný pokus sa nepočítal, lebo výnimka vráti
+      aj počítadlo) a odpoveď prezradila, či sedí; (2) objednávka s číslom žiadosti zo zásobníka sa nevytvorí;
+      (3) konzultácie: najviac 30 žiadostí za 24 h z jedného pripojenia (`check_rate_limit_day`, adresa len ako
+      odtlačok; hodinové čistenie denné počítadlá necháva 25 h); (4) nesprávne heslá lekárov a hľadania neznámych
+      r.č. sa zapisujú (`health_events`: `ct-login-fail`, `ct-rc-miss`), pri 20 za hodinu e-mail personálu;
+      (5) dĺžka údaja o poisťovni. Stránka funguje pred skriptom aj po ňom. **Aplikácia (bez skriptu):**
+      pripravená na `mfa_enforce = on` — rolu pred zadaním kódu vracia `my_role()` (dovtedy by po zapnutí
+      vynútenia napísala „účet nemá pridelenú rolu" a neprihlásil by sa nikto) a údaje personálu sa načítajú
+      až po zadaní kódu; rozpracovaný dotazník sa z prehliadača maže (neplatný / vypršaný / odoslaný odkaz, po 7 dňoch).
+      **Ostáva na vás:** druhý správcovský účet si zapíše autentifikátor → potom v SQL editore
+      `update settings set value = 'on' where key = 'mfa_enforce';` (dnes druhý faktor vyžaduje len obrazovka,
+      nie databáza). Overenie „nie som robot" (Turnstile) ostáva vypnuté — rozhodnutie prevádzky.
+- [x] **v140 — vyšetrenia v Angiologickej ambulancii č. 1 podľa tém z konzultácií (28. 11. 2026; skript na ostrej overený 29. 11.):** spustiť
       `supabase/angio-konzultacie-001.sql` (idempotentné; editor ukáže `ANGIO-KONZULTACIE-001 OK | 6 | 1`).
       Pridá 6 vyšetrení bez žiadanky, 20 min (tepny nôh, karotídy, aneuryzma, renálne tepny, cievna malformácia,
       stav po trombóze / opuch) a priradí ich lekárom, ktorí robia bežné vyšetrenia ambulancie; existujúce
@@ -71,7 +87,7 @@ treba dokončiť body nižšie.
       angiologická ambulancia, poradiť sa s lekárom, Zachráň nohu). Inšpirácia: návrh z Dribbble od lekára,
       prevedený do farieb NÚSCH (`src/hero.jsx`, farby `--color-tile-*` v `src/index.css`). Pôvodný úvod
       v105 ostal v kóde (`UsgHeroV105`) na prípadný návrat. Na ostrú len po odsúhlasení.
-- [ ] **v137 — konzultácie: „Pozvať k nám" → žiadosť na pracovný e-mail lekára (25. 11. 2026):** spustiť
+- [x] **v137 — konzultácie: „Pozvať k nám" → žiadosť na pracovný e-mail lekára (25. 11. 2026; skript na ostrej overený):** spustiť
       `supabase/konzultacie-004.sql` (po konzultacie-002, na 003 nezávisí; idempotentné; editor ukáže `KONZULTACIE-004 OK`).
       Pri rozhodnutí „Pozvať k nám (ústav)" je predvolene zaškrtnuté „poslať celú žiadosť na môj pracovný e-mail"
       (iniciály, rok, kraj, kontakt, dotazník, popis, návrh zaradenia, odpoveď) — aby bolo podľa čoho pacienta objednať.
@@ -79,7 +95,7 @@ treba dokončiť body nižšie.
       (`settings.consult_forward_email`); bez nej sa nič neposiela a systém adresu neháda. POZOR: e-mail obsahuje
       zdravotné údaje a kópia v pošte už nepodlieha automatickému mazaniu; pacient je o tom informovaný v súhlase,
       na stránke o ochrane údajov a v pätičke odpovede. Pri iných rozhodnutiach sa nič neposiela.
-- [ ] **v136 — konzultácie: e-mail pri každej novej žiadosti (25. 11. 2026):** spustiť `supabase/konzultacie-003.sql`
+- [x] **v136 — konzultácie: e-mail pri každej novej žiadosti (25. 11. 2026; skript na ostrej overený):** spustiť `supabase/konzultacie-003.sql`
       (po konzultacie-002; idempotentné; editor ukáže riadok `KONZULTACIE-003 OK`). Doteraz prišiel e-mail hneď
       len pri akútnych príznakoch. Po novom každá nová žiadosť → e-mail „Konzultácie: nová žiadosť" (bez zdravotných
       údajov, s počtom čakajúcich); najviac jeden za 15 minút — žiadosti, ktoré prídu medzitým, oznámi spoločný

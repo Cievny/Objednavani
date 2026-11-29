@@ -16,7 +16,7 @@ import { MfaEnroll, MfaChallenge } from "./mfa.jsx";
 
 // Provizórny prístupový kód pre demo režim bez Supabase — nie je to reálne
 // zabezpečenie. V Supabase režime ho nahrádza prihlásenie cez Supabase Auth.
-const APP_VERSION = "v141";
+const APP_VERSION = "v142";
 
 // Režim nasadenia: "patient" = verejná stránka len s objednávaním,
 // "admin" = interný systém pracoviska na samostatnej adrese,
@@ -131,6 +131,8 @@ const LoginGate = ({ auth }) => {
   );
 };
 
+const STAFF_ROLES = ["superadmin", "sestra", "lekar"];
+
 export default function App() {
   const hash = useHashRoute();
   const auth = useAuth();
@@ -173,7 +175,13 @@ export default function App() {
   const isAngioRoute = hash.startsWith("#/angio1");
   const isAngioAdmin = APP_MODE === "admin" ? true : APP_MODE === "patient" ? false : hash.startsWith("#/angio1/sprava");
   const angioAdminHref = APP_MODE === "combined" ? "#/angio1/sprava" : "#/angio1";
-  const isStaff = auth.isSupabase ? Boolean(auth.session) : codeUnlocked;
+  // Personál = prihlásený účet s rolou, ktorý prešiel dvojfaktorovým overením (to isté, čo
+  // vyžaduje brána staffGate). Pred zadaním kódu sa údaje personálu nenačítavajú — keď je
+  // v databáze zapnuté vynútenie (mfa_enforce), aj tak by prišli prázdne; po zadaní kódu
+  // sa isStaff zmení na true a zoznamy sa načítajú samy.
+  const staffVerified = Boolean(auth.session) && STAFF_ROLES.includes(auth.role)
+    && Boolean(auth.mfa?.ready && auth.mfa.hasFactor && auth.mfa.level === "aal2");
+  const isStaff = auth.isSupabase ? staffVerified : codeUnlocked;
   // USG dáta len tam, kde sa používajú (USG pacient, USG správa, check-in nie — má vlastné RPC)
   const usgActive = !isAngioRoute && !isCtRoute && !isCtDoctorRoute && !isPayRoute && !isCheckinRoute && !isConsultRoute && !isConsultAdminRoute && !legalPage;
   const data = useBookingData(isStaff, usgActive);
@@ -229,7 +237,6 @@ export default function App() {
   // Spoločná brána personálu (audit vlna 8): prihlásenie → rola → MFA.
   // Konto s rolou bez autentifikátora si ho musí zapísať (povinné pre celý
   // personál); konto s autentifikátorom musí každé prihlásenie potvrdiť kódom.
-  const STAFF_ROLES = ["superadmin", "sestra", "lekar"];
   const staffGate = (node, requireRole) => {
     if (!auth.isSupabase) {
       return codeUnlocked ? node : <CodeGate onUnlock={() => setCodeUnlocked(true)} />;

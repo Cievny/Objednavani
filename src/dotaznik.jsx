@@ -17,6 +17,22 @@ const fmtD = (iso) => (iso ? String(iso).slice(0, 10).split("-").reverse().map((
 const fmtDT = (iso) => { if (!iso) return ""; try { return new Date(iso).toLocaleString("sk-SK", { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" }); } catch { return String(iso).slice(0, 16); } };
 const chipCls = (on) => `inline-flex items-center text-left text-sm px-3 py-2 min-h-[44px] rounded-lg border transition-colors cursor-pointer ${on ? "bg-brand text-white border-brand" : "bg-white text-ink border-line hover:border-brand"}`;
 const draftKey = (token) => `angioQDraft_${token}`;
+// Rozpracované odpovede sú citlivé — v prehliadači ostávajú najviac 7 dní a mažú sa hneď,
+// ako ich už netreba (odoslané, odkaz neplatný alebo po termíne).
+const DRAFT_MAX_AGE_MS = 7 * 864e5;
+const draftTsKey = (token) => `${draftKey(token)}_t`;
+const dropDraft = (token) => { try { localStorage.removeItem(draftKey(token)); localStorage.removeItem(draftTsKey(token)); } catch { /* bez úložiska */ } };
+const loadDraft = (token) => {
+  try {
+    const raw = localStorage.getItem(draftKey(token));
+    if (!raw) return {};
+    const t = Number(localStorage.getItem(draftTsKey(token)) || 0);
+    // koncept bez dátumu (staršia verzia stránky) dostane dátum teraz; starý koncept sa zahodí
+    if (!t) { localStorage.setItem(draftTsKey(token), String(Date.now())); return JSON.parse(raw) || {}; }
+    if (Date.now() - t > DRAFT_MAX_AGE_MS) { dropDraft(token); return {}; }
+    return JSON.parse(raw) || {};
+  } catch { return {}; }
+};
 
 // ---------- jedna otázka ----------
 function Options({ q, state, onOne, onMany }) {
@@ -149,7 +165,7 @@ function Question({ q, state, set }) {
 export function PatientQuestionnaire({ token }) {
   const [phase, setPhase] = useState("loading"); // loading | open | invalid | expired | submitted | done | error
   const [slotDate, setSlotDate] = useState(null);
-  const [state, setState] = useState(() => { try { return JSON.parse(localStorage.getItem(draftKey(token)) || "{}"); } catch { return {}; } });
+  const [state, setState] = useState(() => loadDraft(token));
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
   const topRef = useRef(null);
@@ -161,7 +177,16 @@ export function PatientQuestionnaire({ token }) {
     return () => { on = false; };
   }, [token]);
   // rozpracované odpovede v tomto prehliadači (zmažú sa po odoslaní)
-  useEffect(() => { if (phase === "open") { try { localStorage.setItem(draftKey(token), JSON.stringify(state)); } catch { /* bez úložiska */ } } }, [state, phase, token]);
+  useEffect(() => {
+    if (phase === "open") {
+      try {
+        localStorage.setItem(draftKey(token), JSON.stringify(state));
+        if (!localStorage.getItem(draftTsKey(token))) localStorage.setItem(draftTsKey(token), String(Date.now()));
+      } catch { /* bez úložiska */ }
+    } else if (phase === "invalid" || phase === "expired" || phase === "submitted") {
+      dropDraft(token); // dotazník sa už vyplniť nedá — odpovede v prehliadači nenechávame
+    }
+  }, [state, phase, token]);
 
   const upd = (fn) => setState((s) => applyGates(fn(s)));
   const set = {
@@ -182,7 +207,7 @@ export function PatientQuestionnaire({ token }) {
     setMsg(""); setBusy(true);
     try {
       await questionnaireApi.submit(token, cleanForSubmit(state));
-      try { localStorage.removeItem(draftKey(token)); } catch { /* nič */ }
+      dropDraft(token);
       setPhase("done"); topRef.current?.scrollIntoView({ block: "start" });
     } catch (e) { setMsg(e?.message || String(e)); } finally { setBusy(false); }
   };
