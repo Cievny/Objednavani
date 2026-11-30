@@ -7,6 +7,7 @@ import { encode, PaymentOptions, CurrencyCode } from "bysquare/pay";
 import QRCode from "qrcode";
 import { StaffAddOrder } from "./staffAdd.jsx";
 import { printDayProgram, exportDayProgram, DayProgramActions } from "./printProgram.jsx";
+import { saveFile } from "./download.js";
 import { DelaySms } from "./delaySms.jsx";
 import { BigHero, ServiceTiles, IconProbe, IconStethoscope, IconChat, IconFoot, NEW_LOOK } from "./hero.jsx";
 
@@ -2046,12 +2047,7 @@ const InvoicesTab = ({ onList, onIssueMissing }) => {
       String(i.amount).replace(".", ","), i.paymentVs, i.taxable ? "áno" : "nie", i.orderId,
     ]));
     const csv = rows.map((r) => r.map(csvCell).join(";")).join("\n");
-    const blob = new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `kniha-faktur-${year}.csv`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+    saveFile("\ufeff" + csv, `kniha-faktur-${year}.csv`);
   };
 
   return (
@@ -2313,12 +2309,7 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
       o.exam.label, o.price, o.hasReferral ? "áno" : "nie", o.variableSymbol || "", o.id, o.statusNote || "",
     ]));
     const csv = rows.map((r) => r.map(csvCell).join(";")).join("\n");
-    const blob = new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `usg-objednavky-${toISODate(new Date())}.csv`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+    saveFile("\ufeff" + csv, `usg-objednavky-${toISODate(new Date())}.csv`);
   };
 
   const shiftIso = (iso, days) => {

@@ -35,7 +35,16 @@ treba dokončiť body nižšie.
 
 ## 3. Supabase — nastavenia a skripty
 
-- [ ] **v142 — opravy z bezpečnostného auditu nových častí (29. 11. 2026):** spustiť `supabase/zabezpecenie-002.sql`
+- [x] **v143 — export na iPhone / iPade (30. 11. 2026) — bez skriptu:** hlásenie „na ostrej nejde exportovať denný
+      kalendár angio ambulancie". Na počítači aj v mobilnom zobrazení Chrome export funguje (overené proti kópii
+      databázy, Prehľad aj Kalendár), kód exportu sa od v135 nemenil → príčina je v zariadení: v správe pridanej na
+      plochu iPhonu / iPadu (samostatná aplikácia) kliknutie na sťahovací odkaz neurobí nič. Exporty do Excelu (program
+      dňa USG / angio / CT, zoznam objednávok USG, kniha faktúr) preto na iPhone / iPade otvoria systémovú ponuku
+      Zdieľať (Uložiť do Súborov, Numbers / Excel, poslať) — `src/download.js`; ak zdieľanie nejde, skúsi sa bežné
+      stiahnutie; chyba sa ukáže hláškou. Inde ostáva bežné stiahnutie (adresa súboru sa uvoľňuje až po chvíli —
+      okamžité uvoľnenie v Safari / Firefoxe sťahovanie prerušovalo). Na skutočnom iPhone neoverené (len napodobnené
+      zariadenie) — čaká sa na potvrdenie od lekára.
+- [x] **v142 — opravy z bezpečnostného auditu nových častí (29. 11. 2026; skript na ostrej overený, ostáva zapnúť `mfa_enforce`):** spustiť `supabase/zabezpecenie-002.sql`
       (po zabezpecenie-001, ct-zasobnik-001 a konzultacie-004; idempotentné; editor ukáže `ZABEZPECENIE-002 OK | 7 | off`).
       Audit: konzultácie, CT pre lekárov + zásobník, dotazník angio ambulancie (kód, databáza na kópii, práva overené
       na ostrej len na čítanie). Skript: (1) presun CT termínu prejde len s rodným číslom, ktoré lekár v tom istom

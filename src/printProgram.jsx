@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { saveFile } from "./download.js";
 
 // Tlač programu dňa (aj „Uložiť ako PDF" v dialógu tlače) a export do Excelu
 // (CSV) — USG, angio, CT.
@@ -79,12 +80,7 @@ export function dayProgramCsv({ rows }) {
 }
 const slug = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 export function exportDayProgram({ heading, iso, rows }) {
-  const blob = new Blob([dayProgramCsv({ rows })], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url; a.download = `program-${slug(heading)}-${iso}.csv`;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return saveFile(dayProgramCsv({ rows }), `program-${slug(heading)}-${iso}.csv`);
 }
 
 // Tlačidlá „Tlačiť / PDF" a „Excel" pre program dňa. pickDate: s výberom dňa (napr. v Prehľade).
