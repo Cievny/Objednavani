@@ -630,6 +630,26 @@ export function useBookingData(isStaff, enabled = true) {
     await reload();
   };
 
+  // Úprava údajov pacienta v objednávke (v144) — meno, dátum narodenia, telefón, e-mail,
+  // poisťovňa; poznámka len pri ručne zadanej objednávke (f.reason). Personál má na zmenu
+  // právo v databáze (pravidlá prístupu); pacientovi sa nič neposiela.
+  const updatePatient = async (orderId, f) => {
+    if (!supabase) {
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? {
+        ...o,
+        patient: { ...o.patient, name: f.name, birthDate: f.birthDate || "", phone: f.phone, email: f.email, insurance: f.insurance || "" },
+        exam: "reason" in f ? { ...o.exam, reason: f.reason } : o.exam,
+      } : o)));
+      return;
+    }
+    const patch = { patient_name: f.name, birth_date: f.birthDate || null, phone: f.phone, email: f.email || "", insurance: f.insurance || "" };
+    if ("reason" in f) patch.reason = f.reason || "";
+    const { data, error } = await supabase.from("orders").update(patch).eq("id", orderId).select("id");
+    throwIf(error);
+    if (!data || data.length === 0) throw new Error("Údaje sa nepodarilo uložiť — objednávka už neexistuje alebo k nej nemáte prístup.");
+    await reload();
+  };
+
   const saveSettings = async (next) => {
     // demo: merge — sekcie ukladajú len svoje polia, ostatné sa nesmú stratiť
     if (!supabase) { setSettings((prev) => ({ ...prev, ...next })); return; }
@@ -826,7 +846,7 @@ export function useBookingData(isStaff, enabled = true) {
   return {
     isSupabase: isSupabaseConfigured, loading, loadError, reload, sendOtp, verifyOtp,
     orders, occupied, openSlots, settings, pricelist, pendingCount,
-    addOrder, addStaffOrder, setStatus, setPaid, reschedule, changeDoctor, openWindow, closeSlot, closeSlots, closeDay,
+    addOrder, addStaffOrder, setStatus, setPaid, reschedule, changeDoctor, updatePatient, openWindow, closeSlot, closeSlots, closeDay,
     saveSettings, savePricelist, savePricelistOrder, getMonthlyStats,
     listStaff, setStaffRole, removeStaffRole, checkPayments,
     lookupOrder, cancelOrder, patientReschedule, openAttachment,

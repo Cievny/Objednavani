@@ -16,7 +16,7 @@ import { MfaEnroll, MfaChallenge } from "./mfa.jsx";
 
 // Provizórny prístupový kód pre demo režim bez Supabase — nie je to reálne
 // zabezpečenie. V Supabase režime ho nahrádza prihlásenie cez Supabase Auth.
-const APP_VERSION = "v143";
+const APP_VERSION = "v144";
 
 // Režim nasadenia: "patient" = verejná stránka len s objednávaním,
 // "admin" = interný systém pracoviska na samostatnej adrese,
@@ -214,6 +214,7 @@ export default function App() {
         onSetPaid={data.setPaid}
         onReschedule={data.reschedule}
         onChangeDoctor={data.changeDoctor}
+        onUpdatePatient={data.updatePatient}
         onSaveSettings={data.saveSettings}
         onSavePricelist={data.savePricelist}
         onSavePricelistOrder={data.savePricelistOrder}

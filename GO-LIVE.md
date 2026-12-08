@@ -35,6 +35,14 @@ treba dokončiť body nižšie.
 
 ## 3. Supabase — nastavenia a skripty
 
+- [ ] **v144 — úprava údajov pacienta v karte objednávky (8. 12. 2026) — len beta; skript je voliteľný:** personál
+      (sestra, správca, lekár pri svojich pacientoch) v karte aktívnej objednávky USG, angio aj CT klikne
+      „✎ Upraviť údaje pacienta" a doplní / opraví meno, dátum narodenia, telefón, e-mail a poisťovňu; pri ručne
+      zadanej objednávke aj poznámku (dôvod, ktorý napísal pacient, a klinickú otázku žiadajúceho lekára meniť nejde).
+      Pacientovi sa zmena neoznamuje; pripomienka a ďalšie správy idú na nové kontakty. Funguje hneď — personál má
+      na zmenu týchto stĺpcov právo v databáze (rovnako sa mení stav a lekár); stránka posiela len údaje pacienta.
+      Voliteľne `supabase/pacient-uprava-001.sql` (idempotentné; `PACIENT-UPRAVA-001 OK | 3`): zapíše úpravu do
+      auditu — kto, kedy a ktoré údaje („zmenené: telefón, e-mail"), bez samotných hodnôt.
 - [x] **v143 — export na iPhone / iPade (30. 11. 2026) — bez skriptu:** hlásenie „na ostrej nejde exportovať denný
       kalendár angio ambulancie". Na počítači aj v mobilnom zobrazení Chrome export funguje (overené proti kópii
       databázy, Prehľad aj Kalendár), kód exportu sa od v135 nemenil → príčina je v zariadení: v správe pridanej na

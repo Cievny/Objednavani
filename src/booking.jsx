@@ -8,6 +8,7 @@ import QRCode from "qrcode";
 import { StaffAddOrder } from "./staffAdd.jsx";
 import { printDayProgram, exportDayProgram, DayProgramActions } from "./printProgram.jsx";
 import { saveFile } from "./download.js";
+import { PatientEdit, PatientEditButton } from "./patientEdit.jsx";
 import { DelaySms } from "./delaySms.jsx";
 import { BigHero, ServiceTiles, IconProbe, IconStethoscope, IconChat, IconFoot, NEW_LOOK } from "./hero.jsx";
 
@@ -1249,8 +1250,9 @@ const cancelReasons = [
   "Testovacia objednávka",
 ];
 
-const UsgOrderCard = ({ order, onSetStatus, onSetPaid, onReschedule, freeSlotsFor, onOpenAttachment, doctors = [], onChangeDoctor }) => {
+const UsgOrderCard = ({ order, onSetStatus, onSetPaid, onReschedule, freeSlotsFor, onOpenAttachment, doctors = [], onChangeDoctor, onUpdatePatient }) => {
   const status = usgStatuses[order.status];
+  const [editOpen, setEditOpen] = useState(false); // úprava údajov pacienta (v144)
   const [resched, setResched] = useState(false);
   const [reschedDate, setReschedDate] = useState(order.date);
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -1310,6 +1312,13 @@ const UsgOrderCard = ({ order, onSetStatus, onSetPaid, onReschedule, freeSlotsFo
       </p>
       {order.notifyPatient === false && <p className="text-xs text-warn font-semibold">Notifikácie vypnuté — pacient nedostáva SMS ani e-maily.</p>}
       {order.statusNote && <p className="text-xs text-warn">Poznámka: {order.statusNote}</p>}
+      {canAct && onUpdatePatient && !editOpen && <div><PatientEditButton onClick={() => setEditOpen(true)} /></div>}
+      {editOpen && (
+        <PatientEdit
+          value={{ name: order.patient.name, birthDate: order.patient.birthDate, phone: order.patient.phone, email: order.patient.email, insurance: order.patient.insurance, reason: order.exam.reason }}
+          canEditReason={Boolean(order.createdBy)}
+          onSave={(f) => onUpdatePatient(order.id, f)} onClose={() => setEditOpen(false)} />
+      )}
       {Array.isArray(order.attachments) && order.attachments.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {order.attachments.map((a, i) => (
@@ -2129,7 +2138,7 @@ const InvoicesTab = ({ onList, onIssueMissing }) => {
   );
 };
 
-const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onCloseSlot, onCloseSlots, onCloseDay, onSetStatus, onSetPaid, onReschedule, onChangeDoctor, onSaveSettings, onSavePricelist, onSavePricelistOrder, onGetMonthlyStats, onListStaff, onSetStaffRole, onRemoveStaffRole, onCheckPayments, onListInvoices, onIssueMissingInvoices, isSupabase = false, onOpenAttachment, role = "superadmin", doctorName = "", onAddStaffOrder }) => {
+const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onCloseSlot, onCloseSlots, onCloseDay, onSetStatus, onSetPaid, onReschedule, onChangeDoctor, onUpdatePatient, onSaveSettings, onSavePricelist, onSavePricelistOrder, onGetMonthlyStats, onListStaff, onSetStaffRole, onRemoveStaffRole, onCheckPayments, onListInvoices, onIssueMissingInvoices, isSupabase = false, onOpenAttachment, role = "superadmin", doctorName = "", onAddStaffOrder }) => {
   const todayIso = toISODate(new Date());
   const [tab, setTab] = useState("overview");
   // ručné pridanie pacienta (rucne-001) — všetky roly vrátane lekára; null = formulár zatvorený
@@ -2505,7 +2514,7 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
             <h3 className="text-lg font-semibold text-success mb-2">Zaplatené — pripravené na potvrdenie ({pendingPaid.length})</h3>
             {pendingPaid.length === 0
               ? <p className="text-muted bg-white border border-line p-4 rounded-lg">Žiadna zaplatená žiadosť nečaká na potvrdenie.</p>
-              : <div className="space-y-3">{pendingPaid.map((o) => (<UsgOrderCard key={o.id} order={o} onSetStatus={doSetStatus} onSetPaid={doSetPaid} onReschedule={doReschedule} freeSlotsFor={reschedStartsFor} onOpenAttachment={doOpenAttachment} doctors={settings.doctors} onChangeDoctor={doChangeDoctor} />))}</div>}
+              : <div className="space-y-3">{pendingPaid.map((o) => (<UsgOrderCard key={o.id} order={o} onSetStatus={doSetStatus} onSetPaid={doSetPaid} onReschedule={doReschedule} freeSlotsFor={reschedStartsFor} onOpenAttachment={doOpenAttachment} doctors={settings.doctors} onChangeDoctor={doChangeDoctor} onUpdatePatient={onUpdatePatient} />))}</div>}
           </div>
 
           <div>
@@ -2513,7 +2522,7 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
             <p className="text-xs text-muted mb-2">Platby z účtu sa párujú automaticky každú minútu; tlačidlom „Overiť platby" vyššie stiahnete stav hneď.</p>
             {pendingUnpaid.length === 0
               ? <p className="text-muted bg-white border border-line p-4 rounded-lg">Žiadna žiadosť nečaká na platbu.</p>
-              : <div className="space-y-3">{pendingUnpaid.map((o) => (<UsgOrderCard key={o.id} order={o} onSetStatus={doSetStatus} onSetPaid={doSetPaid} onReschedule={doReschedule} freeSlotsFor={reschedStartsFor} onOpenAttachment={doOpenAttachment} doctors={settings.doctors} onChangeDoctor={doChangeDoctor} />))}</div>}
+              : <div className="space-y-3">{pendingUnpaid.map((o) => (<UsgOrderCard key={o.id} order={o} onSetStatus={doSetStatus} onSetPaid={doSetPaid} onReschedule={doReschedule} freeSlotsFor={reschedStartsFor} onOpenAttachment={doOpenAttachment} doctors={settings.doctors} onChangeDoctor={doChangeDoctor} onUpdatePatient={onUpdatePatient} />))}</div>}
           </div>
         </div>
       )}
@@ -2787,7 +2796,7 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
               return (
                 <div className="mt-3 scroll-mt-24" ref={dayDetailRef}>
                   <p className="text-xs text-muted mb-1">Detail objednávky — {o.time}</p>
-                  <UsgOrderCard order={o} onSetStatus={doSetStatus} onSetPaid={doSetPaid} onReschedule={doReschedule} freeSlotsFor={reschedStartsFor} onOpenAttachment={doOpenAttachment} doctors={settings.doctors} onChangeDoctor={doChangeDoctor} />
+                  <UsgOrderCard order={o} onSetStatus={doSetStatus} onSetPaid={doSetPaid} onReschedule={doReschedule} freeSlotsFor={reschedStartsFor} onOpenAttachment={doOpenAttachment} doctors={settings.doctors} onChangeDoctor={doChangeDoctor} onUpdatePatient={onUpdatePatient} />
                 </div>
               );
             })()}
@@ -2849,7 +2858,7 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
                       {byCreated ? "Objednané " : ""}{formatDateHuman(day.date)} — {day.items.length} {day.items.length === 1 ? "objednávka" : day.items.length < 5 ? "objednávky" : "objednávok"}
                     </h4>
                     <div className="space-y-3">
-                      {day.items.map((o) => (<UsgOrderCard key={o.id} order={o} onSetStatus={doSetStatus} onSetPaid={doSetPaid} onReschedule={doReschedule} freeSlotsFor={reschedStartsFor} onOpenAttachment={doOpenAttachment} doctors={settings.doctors} onChangeDoctor={doChangeDoctor} />))}
+                      {day.items.map((o) => (<UsgOrderCard key={o.id} order={o} onSetStatus={doSetStatus} onSetPaid={doSetPaid} onReschedule={doReschedule} freeSlotsFor={reschedStartsFor} onOpenAttachment={doOpenAttachment} doctors={settings.doctors} onChangeDoctor={doChangeDoctor} onUpdatePatient={onUpdatePatient} />))}
                     </div>
                   </div>
                 ))}

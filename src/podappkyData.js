@@ -542,6 +542,24 @@ function useClinicData(cfg, isStaff) {
     await reload();
   };
 
+  // Úprava údajov pacienta v objednávke (v144) — meno, dátum narodenia, telefón, e-mail,
+  // poisťovňa; poznámka len pri ručne zadanej objednávke (f.reason). Pacientovi sa nič neposiela.
+  const updatePatient = async (id, f) => {
+    if (!supabase) {
+      const list = loadJson(K.orders, []).map((o) => (o.id === id ? {
+        ...o, patientName: f.name, birthDate: f.birthDate || "", phone: f.phone, email: f.email, insurance: f.insurance || "",
+        ...("reason" in f ? { reason: f.reason } : {}),
+      } : o));
+      localStorage.setItem(K.orders, JSON.stringify(list)); setOrders(list); return;
+    }
+    const patch = { patient_name: f.name, birth_date: f.birthDate || null, phone: f.phone, email: f.email || "", insurance: f.insurance || "" };
+    if ("reason" in f) patch.reason = f.reason || "";
+    const { data, error } = await supabase.from(T.orders).update(patch).eq("id", id).select("id");
+    if (error) throw new Error(error.message);
+    if (!data || data.length === 0) throw new Error("Údaje sa nepodarilo uložiť — objednávka už neexistuje alebo k nej nemáte prístup.");
+    await reload();
+  };
+
   const reschedule = async (id, date, time) => {
     if (!supabase) {
       const list = loadJson(K.orders, []).map((o) => (o.id === id ? { ...o, date, time, statusNote: "Presunuté pracoviskom" } : o));
@@ -685,7 +703,7 @@ function useClinicData(cfg, isStaff) {
 
   return {
     isSupabase: isSupabaseConfigured, loading, loadError, openSlots, orders, occupied, pricelist, doctors, notes, smsVerify, pendingCount,
-    openWindow, closeSlot, closeSlots, createOrder, createStaffOrder, setStatus, reschedule, savePricelist, saveDoctors, saveNotes,
+    openWindow, closeSlot, closeSlots, createOrder, createStaffOrder, setStatus, reschedule, updatePatient, savePricelist, saveDoctors, saveNotes,
     saveSmsVerify, sendOtp, verifyOtp, patientReschedule,
     // spätné volania len pre ambulancie s tabuľkou (angio); CT/USG dostanú null
     callbacks, newCallbackCount, callbackSmsTo,

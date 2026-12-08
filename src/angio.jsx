@@ -13,6 +13,7 @@ import { StaffAddOrder } from "./staffAdd.jsx";
 import { printDayProgram, exportDayProgram, DayProgramActions, fmtPhone } from "./printProgram.jsx";
 import { DelaySms } from "./delaySms.jsx";
 import { PatientQuestionnaire, QuestionnairePanel } from "./dotaznik.jsx";
+import { PatientEdit, PatientEditButton } from "./patientEdit.jsx";
 
 // ============================================================
 // Angiologická ambulancia č. 1 — objednávanie bez poplatku
@@ -569,7 +570,7 @@ export function contrastText(c) {
     c.labDate ? `odber ${fmtD(c.labDate)}` : "", `alergia na jódový kontrast: ${c.allergy === "ano" ? "ÁNO" : c.allergy === "nevie" ? "nevie sa" : "nie"}`,
     `metformín: ${c.metformin ? "ÁNO" : "nie"}`].filter(Boolean).join(" · ");
 }
-function PatientDetails({ order, onCopied }) {
+function PatientDetails({ order, onCopied, onEdit = null }) {
   const ins = insuranceOptions.find((o) => o.id === order.insurance)?.label || order.insurance || "—";
   const contrast = contrastText(order.clinical);
   const reasonLabel = order.requestedBy ? "Klinická otázka" : "Dôvod / poznámka";
@@ -607,7 +608,10 @@ function PatientDetails({ order, onCopied }) {
         {order.reason && <div className="sm:col-span-2"><dt className="text-xs uppercase tracking-wide text-muted">{reasonLabel}</dt><dd className="whitespace-pre-wrap">{order.reason}</dd></div>}
         {contrast && <div className="sm:col-span-2"><dt className="text-xs uppercase tracking-wide text-muted">Kontrastná látka</dt><dd className={order.clinical?.allergy === "ano" || order.clinical?.metformin || order.clinical?.labLater ? "text-danger font-semibold" : ""} data-testid="contrast-info">{contrast}</dd></div>}
       </dl>
-      <button type="button" onClick={copy} className="mt-2 text-xs bg-soft hover:bg-line text-ink font-semibold px-3 py-1.5 rounded-lg">📋 Kopírovať údaje pacienta</button>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" onClick={copy} className="text-xs bg-soft hover:bg-line text-ink font-semibold px-3 py-1.5 rounded-lg">📋 Kopírovať údaje pacienta</button>
+        {onEdit && <PatientEditButton onClick={onEdit} />}
+      </div>
     </div>
   );
 }
@@ -619,6 +623,7 @@ function AngioOrderCard({ order, data, canManage, embedded = false }) {
   const [cancelText, setCancelText] = useState("");
   const [msg, setMsg] = useMsg();
   const active = order.status === "new" || order.status === "confirmed";
+  const [editOpen, setEditOpen] = useState(false); // úprava údajov pacienta (v144)
 
   const takenByDate = useMemo(() => {
     const m = new Map();
@@ -663,7 +668,14 @@ function AngioOrderCard({ order, data, canManage, embedded = false }) {
       <p className="text-sm"><b>{order.patientName}</b>{order.exam?.label ? ` · ${order.exam.label}` : ""}{order.durationMin ? ` (${order.durationMin} min)` : ""}</p>
       </>)}
       {/* karta sa zobrazuje len v správe (personál vrátane lekára) — všetky údaje pacienta */}
-      <PatientDetails order={order} onCopied={(ok) => setMsg(ok ? "" : "Kopírovanie do schránky sa nepodarilo.")} />
+      <PatientDetails order={order} onCopied={(ok) => setMsg(ok ? "" : "Kopírovanie do schránky sa nepodarilo.")}
+        onEdit={active && data.updatePatient && !editOpen ? () => setEditOpen(true) : null} />
+      {editOpen && (
+        <PatientEdit
+          value={{ name: order.patientName, birthDate: order.birthDate, phone: order.phone, email: order.email, insurance: order.insurance, reason: order.reason }}
+          canEditReason={Boolean(order.createdBy) && !order.requestedBy}
+          onSave={(f) => data.updatePatient(order.id, f)} onClose={() => setEditOpen(false)} />
+      )}
       {Array.isArray(order.attachments) && order.attachments.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {order.attachments.map((a, i) => (
