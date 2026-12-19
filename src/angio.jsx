@@ -14,6 +14,7 @@ import { printDayProgram, exportDayProgram, DayProgramActions, fmtPhone } from "
 import { DelaySms } from "./delaySms.jsx";
 import { PatientQuestionnaire, QuestionnairePanel } from "./dotaznik.jsx";
 import { PatientEdit, PatientEditButton } from "./patientEdit.jsx";
+import { DayMailSettings } from "./dayMail.jsx";
 
 // ============================================================
 // Angiologická ambulancia č. 1 — objednávanie bez poplatku
@@ -1182,6 +1183,8 @@ export function AngioAdmin({ data, role, clinic = "angio", SettingsView = AngioS
       )}
 
       {tab === "callbacks" && clinic === "angio" && <AngioCallbacks data={data} canManage={canManage} />}
+      {/* denný program e-mailom sestrám (denny-program-001) — nastavuje len superadmin */}
+      {tab === "settings" && isSuper && <DayMailSettings clinic={clinic} />}
       {tab === "settings" && canManage && <SettingsView data={data} isSuper={isSuper} />}
     </div>
   );

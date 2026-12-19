@@ -35,6 +35,18 @@ treba dokončiť body nižšie.
 
 ## 3. Supabase — nastavenia a skripty
 
+- [ ] **v145 — denný program e-mailom sestrám (19. 12. 2026) — len beta; treba skript:** spustiť
+      `supabase/denny-program-001.sql` (idempotentné; editor ukáže `DENNY-PROGRAM-001 OK | 0 | */5 * * * *`). Potom v správe
+      pracoviska → Nastavenia → „Denný program e-mailom" (len superadmin; zvlášť USG, angio, CT) zadať e-maily sestier
+      a čas odoslania (predvolene 06:30) a tlačidlom „Poslať teraz na skúšku" overiť doručenie. Po spustení skriptu je
+      všetko vypnuté. Každé ráno (úloha `denny-program` každých 5 minút, raz denne, najneskôr 4 h po nastavenom čase)
+      odíde zoznam pacientov dňa bez zrušených: čas, meno, dátum narodenia, telefón, vyšetrenie, lekár, stav (USG aj
+      platba); poznámka / dôvod návštevy a pri CT údaje o kontraste len po zapnutí pri pracovisku (zdravotný údaj).
+      Deň bez pacientov = žiadny e-mail. Neúspešné odoslanie sa skúsi raz znova, potom porucha `trigger:day_mail`
+      (ranná kontrola ju oznámi). Nastavenie je v tabuľke `day_mail_config` bez priameho prístupu — zmena len cez
+      `day_mail_save` (superadmin); zmena príjemcov ide do auditu a e-mailom na `notify_email` / `copy_email` (poistka
+      proti presmerovaniu zoznamov). Sestry v systéme účty nemajú — e-mail je pre ne jediný zdroj; pacient pridaný
+      alebo zrušený po odoslaní sa v ňom neprejaví.
 - [ ] **v144 — úprava údajov pacienta v karte objednávky (8. 12. 2026) — len beta; skript je voliteľný:** personál
       (sestra, správca, lekár pri svojich pacientoch) v karte aktívnej objednávky USG, angio aj CT klikne
       „✎ Upraviť údaje pacienta" a doplní / opraví meno, dátum narodenia, telefón, e-mail a poisťovňu; pri ručne

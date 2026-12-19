@@ -9,6 +9,7 @@ import { StaffAddOrder } from "./staffAdd.jsx";
 import { printDayProgram, exportDayProgram, DayProgramActions } from "./printProgram.jsx";
 import { saveFile } from "./download.js";
 import { PatientEdit, PatientEditButton } from "./patientEdit.jsx";
+import { DayMailSettings } from "./dayMail.jsx";
 import { DelaySms } from "./delaySms.jsx";
 import { BigHero, ServiceTiles, IconProbe, IconStethoscope, IconChat, IconFoot, NEW_LOOK } from "./hero.jsx";
 
@@ -2885,6 +2886,8 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
 
       {view === "settings" && (
         <div className="space-y-5">
+          {/* denný program e-mailom sestrám (denny-program-001) — záložka Nastavenia je len pre superadmina */}
+          <DayMailSettings clinic="usg" />
           <div className="bg-page border border-line p-4 rounded-lg space-y-3">
             <h3 className="text-lg font-semibold text-brand">Lekári</h3>
             <p className="text-sm text-muted">
