@@ -244,8 +244,10 @@ do $$
 declare f text;
 begin
   foreach f in array array['notify_order_emails', 'ct_notify_trigger'] loop
+    -- (staršia poistka „exception when others … return coalesce(NEW, OLD)" z emaily-storna-001 sa nahradí,
+    --  nie zdvojí — pri obnove databázy z repozitára by inak skript skončil syntaktickou chybou)
     perform pg_temp.av10_patch(f,
-      E'\\nend \\$function\\$\\s*$',
+      E'(\\nexception when others then\\s+return coalesce\\(NEW, OLD\\);)?\\s*\\nend \\$function\\$\\s*$',
       E'\nexception when others then\n'
       || E'  -- audit-vlna10:handler (chyba e-mailu sa zapíše do stavu systému, zmena objednávky prejde)\n'
       || E'  perform health_event(''trigger:' || f || E''', false, left(sqlerrm, 300));\n'
