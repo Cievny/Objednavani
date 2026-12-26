@@ -777,7 +777,7 @@ end $function$;
 revoke all on function system_status() from public, anon;
 grant execute on function system_status() to authenticated;
 
-select 'AUDIT-VLNA11-001: OK' as vysledok, fio_diag() as banka;-- vrátenie omylom uzavretej objednávky (Vykonané / Neprišiel → aktívna) nepošle
+-- vrátenie omylom uzavretej objednávky (Vykonané / Neprišiel → aktívna) nepošle
 -- pacientovi druhýkrát „termín potvrdený" (v ambulancii a na CT to už tak je)
 do $$
 begin
@@ -787,4 +787,4 @@ begin
     'OLD.status = ''new'' and NEW.status = ''confirmed''', 'OLD.status = ''new'' and NEW.status = ''confirmed''');
 end $$;
 
-
+select 'AUDIT-VLNA11-001: OK' as vysledok, fio_diag() as banka;
