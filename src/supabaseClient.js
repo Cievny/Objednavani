@@ -29,8 +29,26 @@ export const patientDbError = (error) => {
   if (error.code === "P0001" && error.message) return new Error(error.message);
   if (error.code === "23505" || error.code === "23P01") { const e = new Error("Vybraný termín bol medzičasom obsadený. Vyberte iný."); e.code = "SLOT_TAKEN"; return e; }
   try { console.error("Technická chyba pri pacientskej akcii:", error.code || "", error.message || error); } catch { /* */ }
-  return new Error(PATIENT_TECH_ERROR);
+  const e = new Error(PATIENT_TECH_ERROR);
+  e.tech = true; // nevieme, či server požiadavku vykonal (formulár si to pri objednávke overí)
+  return e;
 };
+
+// Nahratie prílohy pacientom: pri výpadku skúsi ešte raz; chybu povie po slovensky.
+export async function uploadAttachment(path, file) {
+  let last = null;
+  for (let i = 0; i < 2; i++) {
+    const { error } = await supabase.storage.from("prilohy").upload(path, file, { contentType: file.type || undefined });
+    if (!error) return;
+    // prvý pokus prešiel, len sa stratila odpoveď
+    if (i > 0 && /exist|duplicate/i.test(`${error.message || ""} ${error.error || ""}`)) return;
+    last = error;
+  }
+  try { console.error("Nahratie prílohy zlyhalo:", last?.message || last); } catch { /* */ }
+  const e = new Error(`Prílohu „${file.name}“ sa nepodarilo nahrať. Skontrolujte pripojenie na internet a skúste to znova — vyplnené údaje ostali na mieste.`);
+  e.upload = true;
+  throw e;
+}
 
 // Číslo objednávky tak, ako ho čaká databáza: bez medzier, veľkými písmenami
 // (pacient ho často prepíše malými písmenami alebo s medzerou).
@@ -62,3 +80,15 @@ export async function selectAllRows(build, pageSize = 1000) {
   }
   return { data: out, error: null };
 }
+
+// Z ktorého stavu sa smie prejsť do ktorého. Keď medzitým objednávku zmenil niekto iný
+// (alebo ju pacient zrušil), zmena sa nevykoná a personál dostane jasnú správu —
+// predtým sa napr. zrušená objednávka dala jedným ťuknutím „potvrdiť“ (audit vlna 11).
+export const STATUS_FROM = {
+  confirmed: ["new", "done", "noshow"],
+  done: ["new", "confirmed", "noshow"],
+  noshow: ["new", "confirmed", "done"],
+  rejected: ["new", "confirmed"],
+  new: ["rejected"],
+};
+export const STATUS_STALE = "Objednávku medzitým zmenil niekto iný alebo ju pacient zrušil. Zoznam je obnovený — pozrite si aktuálny stav.";

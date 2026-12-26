@@ -85,11 +85,11 @@ function getToken() {
 let passPromise = null;
 let failedAt = 0;
 const passValid = () => state.pass && Date.now() - state.passAt < 15 * 60 * 1000;
-function startPass() {
+function startPass(force = false) {
   if (!TURNSTILE_SITE_KEY || !SUPABASE_URL || passValid()) return Promise.resolve();
   if (passPromise) return passPromise;
   // po zlyhaní neskúšať znova hneď (onFocus formulára sa volá pri každom poli)
-  if (failedAt && Date.now() - failedAt < 20000) return Promise.resolve();
+  if (!force && failedAt && Date.now() - failedAt < 20000) return Promise.resolve();
   state.ts = "pending";
   const hardTimeout = new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 30000));
   passPromise = Promise.race([(async () => {
@@ -125,7 +125,7 @@ export function resetHumanPass() {
 // vynucuje len databáza (turnstile_enforce = on) so zrozumiteľnou hláškou.
 export async function ensureHumanPass(wait = 1500) {
   if (!TURNSTILE_SITE_KEY || !SUPABASE_URL || passValid()) return;
-  await Promise.race([startPass(), new Promise((r) => setTimeout(r, wait))]);
+  await Promise.race([startPass(true), new Promise((r) => setTimeout(r, wait))]);
 }
 
 // skryté pole pre formuláre (človek ho nevidí ani doň netabuje)

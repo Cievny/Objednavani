@@ -170,12 +170,13 @@ export function PatientQuestionnaire({ token }) {
   const [busy, setBusy] = useState(false);
   const topRef = useRef(null);
 
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let on = true;
-    questionnaireApi.open(token).then((r) => { if (!on) return; setSlotDate(r.slotDate); setPhase(r.state); })
+    questionnaireApi.open(token).then((r) => { if (!on) return; setMsg(""); setSlotDate(r.slotDate); setPhase(r.state); })
       .catch((e) => { if (on) { setMsg(e?.message || String(e)); setPhase("error"); } });
     return () => { on = false; };
-  }, [token]);
+  }, [token, attempt]);
   // rozpracované odpovede v tomto prehliadači (zmažú sa po odoslaní)
   useEffect(() => {
     if (phase === "open") {
@@ -232,6 +233,7 @@ export function PatientQuestionnaire({ token }) {
     return (
       <div className="space-y-4" data-testid={`q-${phase}`}>
         <Head><p className="text-lg mt-4 font-semibold">{text[0]}</p><p className="text-sm text-white/90 mt-1 max-w-xl">{text[1]}</p></Head>
+        {phase === "error" && <Btn size="lg" data-testid="q-retry" onClick={() => { setPhase("loading"); setAttempt((n) => n + 1); }}>Skúsiť znova</Btn>}
       </div>
     );
   }

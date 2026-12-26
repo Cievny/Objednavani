@@ -6,6 +6,7 @@ import { AngioAdmin, contrastText } from "./angio.jsx";
 import { ctDoctorApi, ctDoctorUrl, SlotPicker } from "./ctDoctor.jsx";
 
 import { inputSmCls as inp } from "./ui.jsx";
+import { useDraft } from "./staffUi.jsx";
 
 // ---------- Karta CT objednávky (správa) ----------
 // Karta a správa CT: od v112 sa používa zdieľaná správa z angio.jsx (AngioAdmin, clinic="ct").
@@ -25,7 +26,7 @@ function WaitlistPanel({ wl, data }) {
   const [time, setTime] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useMsg();
-  if (!wl.ready || (wl.list.length === 0 && !wl.loadError)) return null;
+  if (!wl.ready || (wl.list.length === 0 && !wl.loadError && !msg)) return null;
   const start = (id) => { setSel(id); setDate(""); setTime(""); setMsg(""); };
   const assign = async (w) => {
     if (!date || !time) { setMsg("Vyberte deň a čas."); return; }
@@ -51,7 +52,7 @@ function WaitlistPanel({ wl, data }) {
         <h2 className="text-lg font-semibold text-brand">Zásobník — žiadosti bez termínu <span className="font-normal text-muted" data-testid="ct-waitlist-count">({wl.list.length})</span></h2>
         <button type="button" onClick={() => setOpen((v) => !v)} className="text-sm font-semibold text-brand hover:underline" data-testid="ct-waitlist-toggle">{open ? "▴ Skryť" : "Zobraziť ▾"}</button>
       </div>
-      {wl.loadError && <p className="text-sm text-danger font-semibold">{wl.loadError}</p>}
+      {wl.loadError && <p className="text-sm text-danger font-semibold" role="alert">Zásobník sa nepodarilo obnoviť — nemusí byť úplný. <button type="button" onClick={wl.reload} className="underline">Skúsiť znova</button></p>}
       {msg && <p className={`text-sm font-semibold ${msg.startsWith("✓") ? "text-success" : "text-danger"}`} role="status" data-testid="ct-waitlist-msg">{msg}</p>}
       {open && (<>
         <p className="text-sm text-muted">Lekári sem zaraďujú pacientov, ktorým nevedia vybrať termín (rozpis na ďalší mesiac ešte nie je známy). Po pridelení termínu vznikne potvrdená objednávka a pacient dostane SMS. Voľné termíny otvoríte v Kalendári.</p>
@@ -160,15 +161,16 @@ function DoctorAccessCard({ isSuper }) {
 }
 
 function CtSettings({ data, isSuper }) {
-  const [exams, setExams] = useState(() => data.pricelist.map((p) => ({ ...p })));
-  const [docs, setDocs] = useState(() => normalizeDoctors(data.doctors));
+  // rozpísané zmeny neprepíše obnovenie dát; bez zmien formulár sleduje databázu
+  const [exams, setExams, cleanExams] = useDraft(data.pricelist);
+  const [docs, setDocs, cleanDocs] = useDraft(normalizeDoctors(data.doctors));
   const [msg, setMsg] = useMsg();
   const slug = () => "ct_" + Math.random().toString(36).slice(2, 10);
   // presun typu v zozname (poradie = sort_order = poradie pre pacienta)
   const move = (i, d) => setExams((p) => { const j = i + d; if (j < 0 || j >= p.length) return p; const n = [...p]; [n[i], n[j]] = [n[j], n[i]]; return n; });
 
-  const saveExams = () => { setMsg(""); data.savePricelist(exams.filter((e) => e.label.trim())).then(() => setMsg("✓ Typy CT vyšetrení uložené.")).catch((e) => setMsg(e.message)); };
-  const saveDocs = () => { setMsg(""); data.saveDoctors(docs.filter((d) => d.name.trim())).then(() => setMsg("✓ CT lekári uložení.")).catch((e) => setMsg(e.message)); };
+  const saveExams = () => { setMsg(""); data.savePricelist(exams.filter((e) => e.label.trim())).then(() => { cleanExams(); setMsg("✓ Typy CT vyšetrení uložené."); }).catch((e) => setMsg(e.message)); };
+  const saveDocs = () => { setMsg(""); data.saveDoctors(docs.filter((d) => d.name.trim())).then(() => { cleanDocs(); setMsg("✓ CT lekári uložení."); }).catch((e) => setMsg(e.message)); };
 
   return (
     <div className="space-y-5">
@@ -230,7 +232,7 @@ function CtSettings({ data, isSuper }) {
   );
 }
 
-export default function CtApp({ isStaff, role = "superadmin", doctorName = "" }) {
+export default function CtApp({ isStaff, role = "superadmin", doctorName = "", base = "#/ct" }) {
   const data = useCtData(isStaff);
   const wl = useCtWaitlist(isStaff, data.reload);
   return (
@@ -239,11 +241,10 @@ export default function CtApp({ isStaff, role = "superadmin", doctorName = "" })
         <span>CT pracovisko — správa objednávok{data.pendingCount > 0 ? ` · žiadosti na potvrdenie: ${data.pendingCount}` : ""}{wl.ready && wl.list.length > 0 ? ` · v zásobníku: ${wl.list.length}` : ""}</span>
         <span className="flex flex-wrap gap-3">
           <a href={ctDoctorUrl()} target="_blank" rel="noreferrer" className="hover:underline" data-testid="ct-doctor-page">Stránka pre lekárov ›</a>
-          <a href="#/sprava" className="hover:underline">← Späť do správy</a>
         </span>
       </div>
       {role !== "lekar" && <WaitlistPanel wl={wl} data={data} />}
-      <AngioAdmin data={data} role={role} clinic="ct" SettingsView={CtSettings} doctorName={doctorName} />
+      <AngioAdmin data={data} role={role} clinic="ct" SettingsView={CtSettings} doctorName={doctorName} base={base} />
     </div>
   );
 }

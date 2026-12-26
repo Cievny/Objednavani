@@ -35,6 +35,23 @@ treba dokončiť body nižšie.
 
 ## 3. Supabase — nastavenia a skripty
 
+- [ ] **v146 — veľký audit a úvodný prehľad správy (26. 12. 2026) — len beta; treba skript:** spustiť
+      `supabase/audit-vlna11-001.sql` (idempotentné; editor ukáže `AUDIT-VLNA11-001: OK` a stav banky). Aplikácia funguje
+      aj pred spustením, len „Stav systému" v prehľade povie, že skript chýba. Skript: banka (dlhšie čakanie na odpoveď,
+      30 dní dozadu, rozlíšenie výpadku a neplatného kľúča), platby na zrušenú alebo zaplatenú objednávku a s inou sumou
+      hlási personálu, pripomienka platby počas výpadku banky netvrdí „nedorazila", CT presun, limity SMS kódov a hesla
+      lekárov, mazanie dôvodu do 7 dní, ad-hoc platby po 90 dňoch, faktúry, zámok pri presune, „Som tu" pre angiológiu.
+      **Prehľad správy:** `/sprava/` je teraz úvodný prehľad (čo čaká na vybavenie, pracoviská dnes, dnešní pacienti,
+      hľadanie vo všetkých ambulanciách, stav systému); správa USG sa presunula na `#/usg`. Priame odkazy na záložky
+      (`#/usg/nastavenia`, `#/angio1/nove`, …). Roly: sestra bez stavu systému a faktúr, lekár len svoji pacienti.
+      Nové „Neuzavreté z minulých dní" — uzavrieť jedným ťuknutím. **Pacienti:** stratená odpoveď servera nevytvorí
+      druhú objednávku, fotky žiadaniek sa zmenšia, kontrola telefónneho čísla, upozornenie na 155, tlačidlo späť,
+      podmienky storna pri termíne do 48 h.
+      - [ ] Schváliť pravidlá „lekár ešte dnes" / „v najbližších dňoch" v konzultačnom formulári (`src/triaz.js`, `RULES_OVERVIEW`)
+      - [ ] Fio: keď banka začne odpovedať, vytvoriť nový token („iba sledovať") a uložiť do Vaultu ako `fio_token`; overiť `select fio_diag();`
+      - [ ] Zmazať starú Edge Function `swift-handler` (nahradili ju triggery v databáze)
+      - [ ] Uzavrieť minulé termíny (12 angiológia, 5 CT k 25. 12.)
+
 - [ ] **v145 — denný program e-mailom sestrám (19. 12. 2026) — len beta; treba skript:** spustiť
       `supabase/denny-program-001.sql` (idempotentné; editor ukáže `DENNY-PROGRAM-001 OK | 0 | */5 * * * *`). Potom v správe
       pracoviska → Nastavenia → „Denný program e-mailom" (len superadmin; zvlášť USG, angio, CT) zadať e-maily sestier

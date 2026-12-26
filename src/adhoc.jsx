@@ -5,12 +5,13 @@ import { PaymentQr } from "./booking.jsx";
 import { paymentReady, PAYMENT_PENDING_TEXT } from "./iban.js";
 import { useAdhocData } from "./podappkyData.js";
 
-// Testovacia pod-appka: ad-hoc platba za ľubovoľný výkon.
+// Platba za výkon mimo objednávok: ad-hoc platba za ľubovoľný výkon.
 // Personál zadá názov výkonu + sumu (+ meno/e-mail pacienta), systém
 // vygeneruje QR (PAY by square). Po zaplatení (Fio alebo ručne
 // „Platba prijatá") sa vystaví faktúra a pošle potvrdenie e-mailom.
-export default function AdhocPaymentApp() {
-  const { isSupabase, settings, payments, createPayment, markPaid, resendEmail } = useAdhocData();
+export default function AdhocPaymentApp({ role = "superadmin" }) {
+  const { isSupabase, settings, payments, loading, loadError, reload, createPayment, markPaid, resendEmail } = useAdhocData();
+  const [acting, setActing] = useState(""); // id platby, na ktorej práve prebieha akcia (dvojklik nesmie konať dvakrát)
   const [item, setItem] = useState("");
   const [amount, setAmount] = useState("");
   const [name, setName] = useState("");
@@ -43,23 +44,23 @@ export default function AdhocPaymentApp() {
     const reason = window.prompt("Dôvod ručného označenia platby (min. 10 znakov, napr. hotovosť pri okienku, doklad č. 12):", "");
     if (reason === null) return;
     if (reason.trim().length < 10) { setMsg("Uveďte dôvod ručného označenia platby (aspoň 10 znakov)."); return; }
-    try { await markPaid(id, reason.trim()); } catch (err) { setMsg(err?.message || String(err)); }
+    setActing(id);
+    try { await markPaid(id, reason.trim()); setMsg("✓ Platba je označená ako prijatá."); } catch (err) { setMsg(err?.message || String(err)); } finally { setActing(""); }
   };
 
   const doResend = async (id) => {
-    setMsg("");
+    setMsg(""); setActing(id);
     try { await resendEmail(id); setMsg("✓ Výzva na úhradu bola poslaná e-mailom."); }
-    catch (err) { setMsg(err?.message || String(err)); }
+    catch (err) { setMsg(err?.message || String(err)); } finally { setActing(""); }
   };
 
   const input = inputSmCls;
+  // databáza platby lekárovi nevydá ani nedovolí vytvoriť — namiesto prázdneho zoznamu to povedať
+  if (role === "lekar") return <p className="text-center text-muted py-10">Platby za výkony spravuje sestra alebo správca.</p>;
 
   return (
     <div className="space-y-5">
-      <div className="bg-warn-soft border border-warn/30 text-warn rounded-lg px-4 py-3 text-sm font-semibold flex flex-wrap items-center justify-between gap-2">
-        <span>Testovacia sekcia — ad-hoc platba za iný výkon. Nie je verejná.</span>
-        <a href="#/sprava" className="text-brand hover:underline">← Späť do správy</a>
-      </div>
+      <p className="text-sm text-muted">Platba QR kódom za výkon, ktorý nie je v objednávkach USG. Stránku vidí len personál.</p>
 
       {!created ? (
         <div className="bg-white rounded-xl border border-line p-5 md:p-6">
@@ -81,7 +82,7 @@ export default function AdhocPaymentApp() {
               <label className="block text-sm font-semibold text-ink mb-1">E-mail pacienta <span className="text-muted font-normal">(na doručenie faktúry)</span></label>
               <input className={input} type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="jan.novak@…" />
             </div>
-            {msg && <p className="text-sm text-danger font-semibold">{msg}</p>}
+            {msg && <p className={`text-sm font-semibold ${msg.startsWith("✓") ? "text-success" : "text-danger"}`}>{msg}</p>}
             <button type="submit" disabled={busy} className="bg-brand hover:bg-brand-dark disabled:opacity-50 text-white font-semibold py-3 px-5 rounded-lg transition-colors">
               {busy ? "Vytváram…" : "Vytvoriť QR platbu"}
             </button>
@@ -116,7 +117,7 @@ export default function AdhocPaymentApp() {
               {msg && <p className={`text-sm font-semibold ${msg.startsWith("✓") ? "text-success" : "text-danger"}`}>{msg}</p>}
               <div className="flex flex-wrap gap-2 mt-3">
                 {isSupabase && email.trim() && (
-                  <button onClick={() => doResend(created.id)} className="bg-brand-soft hover:bg-line text-brand font-semibold px-4 py-2 rounded-lg transition-colors">
+                  <button onClick={() => doResend(created.id)} disabled={acting === created.id} className="bg-brand-soft hover:bg-line text-brand font-semibold px-4 py-2 rounded-lg transition-colors">
                     Poslať údaje e-mailom
                   </button>
                 )}
@@ -132,9 +133,10 @@ export default function AdhocPaymentApp() {
       {/* kniha ad-hoc platieb */}
       <div className="bg-white rounded-xl border border-line p-5 md:p-6">
         <h3 className="text-lg font-semibold text-brand mb-3">Ad-hoc platby</h3>
-        {msg && !created && <p className="text-sm text-danger font-semibold mb-2">{msg}</p>}
+        {msg && !created && <p className={`text-sm font-semibold mb-2 ${msg.startsWith("✓") ? "text-success" : "text-danger"}`}>{msg}</p>}
+        {loadError && <p className="text-sm text-danger font-semibold mb-2" role="alert">Platby sa nepodarilo načítať{payments.length > 0 ? " — zoznam nemusí byť aktuálny" : ""}. <button type="button" onClick={reload} className="underline">Skúsiť znova</button></p>}
         {payments.length === 0 ? (
-          <p className="text-sm text-muted">Zatiaľ žiadne platby.</p>
+          !loadError && <p className="text-sm text-muted">{loading ? "Načítavam…" : "Zatiaľ žiadne platby."}</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm border-collapse min-w-[520px]">
@@ -159,12 +161,12 @@ export default function AdhocPaymentApp() {
                     </td>
                     <td className="py-2 text-right space-x-2 whitespace-nowrap">
                       {!p.paid && isSupabase && p.email && (
-                        <button onClick={() => doResend(p.id)} className="bg-brand-soft hover:bg-line text-brand text-xs font-semibold px-3 py-1.5 rounded-lg transition-colors">
+                        <button onClick={() => doResend(p.id)} disabled={acting === p.id} className="bg-brand-soft hover:bg-line text-brand text-xs font-semibold px-3 py-1.5 rounded-lg transition-colors">
                           Poslať e-mail
                         </button>
                       )}
                       {!p.paid && (
-                        <button onClick={() => doMarkPaid(p.id)} className="bg-success hover:bg-success/90 text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition-colors">
+                        <button onClick={() => doMarkPaid(p.id)} disabled={acting === p.id} className="bg-success hover:bg-success/90 text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition-colors">
                           Platba prijatá
                         </button>
                       )}

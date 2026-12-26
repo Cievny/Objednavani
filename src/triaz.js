@@ -143,6 +143,11 @@ export function classify(request) {
     if (!assigned || rank(c) < rank(category) || (c === category && p < priority)) { category = c; priority = p; assigned = true; }
   };
   const info = (why) => { if (why) reasons.push(why); };
+  // Pokyn pacientovi hneď na obrazovke (nezávisle od zaradenia): „dnes" = lekár ešte dnes,
+  // „skoro" = lekár v najbližších dňoch, nečakať na odpoveď z formulára.
+  let advice = "";
+  const today = () => { advice = "dnes"; };
+  const soon = () => { if (advice !== "dnes") advice = "skoro"; };
 
   switch (request?.topic) {
     case "varixy": {
@@ -167,13 +172,15 @@ export function classify(request) {
       else if (is("c_vzdialenost", "nesuvisi")) put(yes("c_nalez") ? "angiolog" : "obvodny", 3, "bolesť nesúvisí s chôdzou");
       if (yes("c_zakrok")) put("ustav", 2, "lekár odporučil zákrok na tepnách");
       else if (yes("c_nalez")) info("má nález o zúžení / uzávere tepien");
+      if (is("c_vzdialenost", "pokoj")) soon();
       if (yes("c_cukrovka")) info("cukrovka");
       if (yes("c_fajcenie")) info("fajčí");
       break;
     }
     case "rana": {
       const risky = is("r_miesto", "prsty", "pata") || yes("r_cukrovka") || yes("r_pokoj") || yes("r_cierne");
-      if (yes("r_cierne")) put("ustav", 1, "čierne (odumreté) tkanivo");
+      if (yes("r_cierne")) { put("ustav", 1, "čierne (odumreté) tkanivo"); today(); }
+      if (yes("r_pokoj")) soon();
       if (yes("r_pokoj")) put("ustav", 1, "rana s bolesťou v pokoji — možná kritická ischémia");
       if (is("r_trvanie", "nad6")) put("ustav", risky ? 1 : 2, "rana trvá viac ako 6 týždňov");
       else if (is("r_trvanie", "2_6")) put("ustav", risky ? 1 : 2, "rana trvá 2–6 týždňov");
@@ -188,6 +195,8 @@ export function classify(request) {
       else if (is("o_strana", "jedna")) put(yes("o_po_tromboze") ? "ustav" : "angiolog", 2, yes("o_po_tromboze") ? "dlhodobý opuch nohy po trombóze (posttrombotický syndróm)" : "dlhodobý opuch jednej nohy");
       else if (is("o_strana", "obe")) put(yes("o_po_tromboze") ? "angiolog" : "obvodny", yes("o_bolest") ? 2 : 3, "opuch oboch nôh — najprv vylúčiť celkové príčiny (srdce, obličky, lieky)");
       if (yes("o_bolest") && !is("o_trvanie", "dni")) info("noha bolestivá / teplá / začervenaná");
+      // opuch jednej nohy v posledných týždňoch: trombózu treba vylúčiť ultrazvukom
+      if (is("o_strana", "jedna") && is("o_trvanie", "tyzdne")) { if (yes("o_bolest")) today(); else soon(); }
       break;
     }
     case "tromboza": {
@@ -200,6 +209,7 @@ export function classify(request) {
       else if (is("t_kedy", "davno") && !yes("t_lieky") && !yes("t_tazkosti")) put("obvodny", 3, "dávna trombóza bez ťažkostí a bez liečby");
       else put("angiolog", 3, deep ? "stav po trombóze — sledovanie, dĺžka liečby" : "stav po zápale povrchových žíl");
       if (yes("t_lieky")) info("užíva lieky na riedenie krvi");
+      if (is("t_kedy", "teraz") && is("t_lieky", "nie")) { if (deep) today(); else soon(); }
       break;
     }
     case "karotidy": {
@@ -211,6 +221,7 @@ export function classify(request) {
       else if (is("k_stupen", "neviem")) put("angiolog", 2, "zúženie karotídy neznámeho stupňa — potrebný ultrazvuk");
       if (yes("k_zakrok")) put("ustav", 2, "lekár odporučil zákrok na karotíde");
       if (yes("k_prihoda") && is("k_stupen", "do50", "uzaver")) info("mozgová príhoda / TIA za posledných 6 mesiacov");
+      if (yes("k_prihoda")) soon();
       break;
     }
     case "aneuryzma": {
@@ -257,12 +268,15 @@ export function classify(request) {
       break;
     }
     case "prsty": {
+      if (yes("p_rany")) { if (yes("p_jedna")) today(); else soon(); }
       if (yes("p_rany")) put("ustav", 2, "ranky / trvalá zmena farby na prstoch");
       else if (yes("p_jedna")) put("angiolog", 2, "príznaky len na jednej končatine — vylúčiť tepnovú príčinu");
       else put("angiolog", 3, "studené / biele prsty bez rán (Raynaudov fenomén)");
       break;
     }
     case "po_zakroku": {
+      // po bypasse alebo stente v nohe môže ísť o uzáver — čas rozhoduje
+      if (is("z_tazkosti", "pokoj")) { if (is("z_typ", "bypass", "tepny_nohy")) today(); else soon(); }
       if (is("z_tazkosti", "pokoj")) put("ustav", 1, "po zákroku: bolesť v pokoji alebo rana");
       else if (is("z_tazkosti", "navrat")) put("ustav", 2, "po zákroku: návrat ťažkostí");
       else if (is("z_tazkosti", "miesto")) put("ustav", 2, "po zákroku: opuch / bolesť v mieste zákroku");
@@ -279,7 +293,9 @@ export function classify(request) {
     reasons.unshift(...flags.map((f) => `pacient označil: ${RED_FLAGS.find((r) => r.id === f).short}`));
   }
   if (reasons.length === 0) reasons.push(request?.topic === "ine" || !request?.topic ? "voľný popis — prečítať text" : "neúplné odpovede — prečítať text");
-  return { category, priority, reasons, call155: flags.some((f) => RED_FLAGS.find((r) => r.id === f).call155) };
+  if (category === "akutne") advice = "dnes";
+  else if (advice) reasons.push(advice === "dnes" ? "pacient dostal na obrazovke pokyn: lekár ešte dnes" : "pacient dostal na obrazovke pokyn: lekár v najbližších dňoch");
+  return { category, priority, reasons, advice, call155: flags.some((f) => RED_FLAGS.find((r) => r.id === f).call155) };
 }
 
 // poradie v prehľade: kategória, priorita, potom najstaršie
@@ -301,6 +317,21 @@ export const RULES_OVERVIEW = [
   { category: "akutne", title: "Akútne — pacient dostane pokyn hneď na obrazovke", items: [
     "zaškrtol niektorý z akútnych príznakov (náhle studená / bledá končatina s bolesťou, dýchavica alebo bolesť na hrudi, príznaky mozgovej príhody, prudká bolesť pri známej aneuryzme, náhly bolestivý opuch jednej nohy, rana s infekciou alebo černaním)",
     "náhly opuch jednej nohy za posledné dni (téma Opuch)",
+  ] },
+  { category: "akutne", title: "Pokyn „lekár ešte dnes“ (zaradenie sa nemení)", items: [
+    "čierny prst alebo čierna časť kože",
+    "čerstvá hlboká trombóza (do 4 týždňov) bez liekov na riedenie krvi",
+    "bolestivý opuch jednej nohy, ktorý trvá týždne",
+    "ranky alebo trvalo modré / čierne miesto na prstoch len jednej ruky alebo nohy",
+    "po bypasse alebo stente v nohe: bolesť v pokoji alebo rana",
+  ] },
+  { category: "akutne", title: "Pokyn „lekár v najbližších dňoch, nečakajte na odpoveď“ (zaradenie sa nemení)", items: [
+    "bolesť nohy v pokoji alebo v noci; rana s bolesťou v pokoji",
+    "opuch jednej nohy, ktorý trvá týždne, bez bolesti",
+    "čerstvý zápal povrchových žíl bez liekov na riedenie krvi",
+    "zúženie karotídy a mozgová príhoda alebo TIA za posledných 6 mesiacov",
+    "ranky alebo trvalo modré / čierne miesto na prstoch oboch rúk alebo nôh",
+    "po inom zákroku na cievach: bolesť v pokoji alebo rana",
   ] },
   { category: "ustav", title: "Ústav — prednostne", items: [
     "vred pri členku pri kŕčových žilách",

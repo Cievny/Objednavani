@@ -1,5 +1,6 @@
 import { useState, useRef } from "react";
 import { guardFor, ensureHumanPass, prewarmHumanPass, honeypotProps } from "./botguard.js";
+import { phoneProblem } from "./phone.js";
 
 // „Zachráň nohu" — dlhá informačná stránka (#/angio1/zachrannohu) v dizajne
 // objednávania: lišta s kotvami → hero → čísla → čo je to → samotest →
@@ -24,7 +25,7 @@ const QUESTIONS = [
   { t: "Máte na nohe ranu, vred alebo odreninu, ktorá sa nehojí dlhšie ako 2 týždne?", strong: true },
   { t: "Máte cukrovku, fajčíte, chodíte na dialýzu alebo ste už mali zákrok na cievach nôh?", strong: false },
   { t: "Bolí vás noha v pokoji, najmä v noci, a uľaví sa vám, keď ju spustíte z postele?", strong: true },
-  { t: "Zmenil prst alebo chodidlo farbu (modrá, fialová, čierna) alebo je noha nápadne chladná?", strong: true },
+  { t: "Zmenil prst alebo chodidlo farbu (modrá, fialová, čierna) alebo je noha nápadne chladná?", strong: true, urgent: true },
 ];
 
 const STEPS = [
@@ -85,7 +86,7 @@ const goTo = (id) => (e) => {
 };
 const hereHref = () => window.location.hash || "#/angio1/zachrannohu";
 // známe (slovenské) hlášky zo servera; čokoľvek iné (výpadok siete, nespustený skript) → všeobecná veta
-const friendlyError = (msg) => (/^(Zadajte|Príliš veľa|Vašu žiadosť|Overenie|Žiadosť sa nepodarilo)/.test(msg || "") ? msg : "Nepodarilo sa odoslať. Skúste to prosím znova o chvíľu.");
+const friendlyError = (msg) => (/^(Zadajte|V telefónnom|Príliš veľa|Vašu žiadosť|Overenie|Žiadosť sa nepodarilo)/.test(msg || "") ? msg : "Nepodarilo sa odoslať. Skúste to prosím znova o chvíľu.");
 
 // fotografie v public/zachrannohu/*.webp (base podľa buildu: / alebo /beta/)
 const IMG = (name) => `${import.meta.env.BASE_URL}zachrannohu/${name}.webp`;
@@ -124,6 +125,7 @@ const Cta = ({ children, id = "objednat", className = "" }) => (
 function SelfTest() {
   const [ans, setAns] = useState(Array(QUESTIONS.length).fill(null));
   const done = ans.every((a) => a !== null);
+  const urgent = QUESTIONS.some((q, i) => q.urgent && ans[i]); // ukázať hneď, nie až po poslednej otázke
   const strong = done && QUESTIONS.some((q, i) => q.strong && ans[i]);
   const maybe = done && !strong && ans.some(Boolean);
   const result = !done ? null
@@ -149,6 +151,14 @@ function SelfTest() {
           </div>
         ))}
       </div>
+      {urgent && (
+        <div data-testid="selftest-urgent" role="alert" className="mt-4 rounded-lg p-5 bg-danger text-white">
+          <p className="text-xl font-semibold">Vznikla zmena náhle, alebo prst či časť chodidla sčernela?</p>
+          <p className="mt-1 text-base">Nečakajte na termín a volajte 155. Rovnako, ak noha silno bolí, necítite ju alebo ňou nevládzete hýbať.</p>
+          <a href="tel:155" className="inline-block mt-3 bg-white text-danger font-semibold text-lg px-6 py-3 rounded-lg">Volať 155</a>
+          <p className="mt-3 text-sm">Ak zmena farby trvá dlhšie a nezhoršuje sa, objednajte sa nižšie na najbližší termín.</p>
+        </div>
+      )}
       {result ? (
         <div data-testid="selftest-result" role="status" aria-live="polite" className={`mt-4 rounded-lg p-5 text-center ${result.cls}`}>
           <p className="text-xl font-semibold">{result.title}</p>
@@ -213,7 +223,7 @@ export function CallbackCard({ onRequest, source = "angio1" }) {
     // rovnaké pravidlá ako server (angio-013) — bez zbytočného kola na server
     const nm = name.trim();
     if (nm.length < 3 || !/[A-Za-zÀ-ž]{2,}/.test(nm)) { setErr("Zadajte prosím meno a priezvisko."); return; }
-    if (phone.replace(/\D/g, "").length < 9) { setErr("Zadajte platné telefónne číslo (napr. 0949 123 456)."); return; }
+    if (phoneProblem(phone)) { setErr(phoneProblem(phone)); return; }
     if (hp) { setDone({ ok: true }); return; } // bot vyplnil skryté pole — tváriť sa ako úspech, nič neposlať
     setBusy(true);
     try {

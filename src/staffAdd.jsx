@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { BirthDateInput, insuranceOptions, addMinutes } from "./booking.jsx";
 import { inputCls, labelCls, Btn, Card, Callout } from "./ui.jsx";
 import { showToast } from "./toast.jsx";
+import { phoneProblem } from "./phone.js";
 
 // Ručné pridanie pacienta personálom (rucne-001) — USG, angio aj CT.
 // Lekár alebo sestra objedná pacienta napr. na kontrolu: bez SMS overenia,
@@ -63,7 +64,7 @@ export function StaffAddOrder({ kind = "clinic", pricelist = [], doctors = [], o
     else if (overlap) e.time = "V tomto čase je už objednaný iný pacient.";
     if (f.patientName.trim().length < 3) e.patientName = "Zadajte meno a priezvisko.";
     if (!f.birthDate) e.birthDate = "Zadajte dátum narodenia (DD.MM.RRRR).";
-    if (f.phone.replace(/\D/g, "").length < 9) e.phone = "Zadajte telefónne číslo (napr. 0949 123 456).";
+    if (phoneProblem(f.phone)) e.phone = phoneProblem(f.phone);
     if (f.email.trim() && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(f.email.trim())) e.email = "E-mail nie je platný — opravte ho alebo nechajte pole prázdne.";
     else if (paid && f.notify && !f.email.trim()) e.email = "Pri platenom vyšetrení zadajte e-mail — pošleme naň platobné údaje.";
     setErrors(e);

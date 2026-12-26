@@ -352,6 +352,9 @@ const demoLoad=()=>{try{return JSON.parse(localStorage.getItem(DEMO_KEY)||'{}')}
 const demoSave=(m)=>localStorage.setItem(DEMO_KEY,JSON.stringify(m));
 const rnd=()=>{const b=new Uint8Array(16);crypto.getRandomValues(b);return [...b].map(x=>x.toString(16).padStart(2,'0')).join('')};
 const rpcErr=(error)=>new Error(error.code==='PGRST202'?NEED_SQL:error.message);
+// pacientka: zrozumiteľnú správu majú len chyby z našich funkcií (P0001); výpadok spojenia povieme po slovensky
+const Q_OFFLINE='Spojenie na chvíľu vypadlo. Skontrolujte internet a skúste to znova — odpovede ostali uložené v tomto prehliadači.';
+const patientErr=(error)=>new Error(error.code==='P0001'&&error.message?error.message:Q_OFFLINE);
 // adresa pacientskej stránky: beta správa posiela odkaz na beta (zdieľaná databáza)
 export const patientBase=()=>{const p=window.location.pathname||'';return `https://objednanie.cievny.sk/${p.includes('/beta/')?'beta/':''}`};
 export const questionnaireLink=(token,base=patientBase())=>`${base}#/angio1/dotaznik/${token}`;
@@ -378,13 +381,16 @@ export const questionnaireApi={
   async open(token){
     if(!supabase){const q=Object.values(demoLoad()).find(x=>x.token===token);if(!q)return {state:'invalid'};return q.submittedAt?{state:'submitted'}:{state:'open',slotDate:null}}
     const {data,error}=await supabase.rpc('angio_q_open',{p_token:token});
-    if(error)throw rpcErr(error);
+    if(error)throw patientErr(error);
     return {state:data.state,slotDate:data.slot_date||null};
   },
   async submit(token,answers){
     if(!supabase){const m=demoLoad();const k=Object.keys(m).find(id=>m[id].token===token);if(!k)throw new Error('Odkaz na dotazník je neplatný.');if(m[k].submittedAt)throw new Error('Dotazník už bol odoslaný. Ďakujeme.');m[k].answers=answers;m[k].submittedAt=new Date().toISOString();demoSave(m);return}
     const {error}=await supabase.rpc('angio_q_submit',{p_token:token,p_answers:answers});
-    if(error)throw rpcErr(error);
+    if(!error)return;
+    // odpovede mohli prísť, len sa stratila odpoveď servera → overiť, či je dotazník už odoslaný
+    if(error.code!=='P0001'){const {data}=await supabase.rpc('angio_q_open',{p_token:token});if(data?.state==='submitted')return}
+    throw patientErr(error);
   },
 };
 // pred odoslaním: zahodiť doplňujúce texty k otázkam, ktoré sa medzičasom skryli

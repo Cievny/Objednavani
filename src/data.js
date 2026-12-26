@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { supabase, isSupabaseConfigured, patientDbError, normOrderId, slotsFromIso, selectAllRows } from "./supabaseClient.js";
+import { supabase, isSupabaseConfigured, patientDbError, uploadAttachment, normOrderId, slotsFromIso, selectAllRows, STATUS_FROM, STATUS_STALE } from "./supabaseClient.js";
 import {
   defaultSettings, defaultPricelist, normalizePricelist,
   generateWindowSlots, isSlotOccupying, toISODate, loadJson, normalizeDoctors,
@@ -177,20 +177,23 @@ export function useAuth() {
   const [doctorName, setDoctorName] = useState("");
   // MFA (TOTP, audit vlna 8): level = aktuálna úroveň (aal1/aal2),
   // hasFactor = má overený autentifikátor; ready = načítané
-  const noMfa = { ready: true, level: "aal1", hasFactor: false, factorId: null };
+  const noMfa = { ready: true, level: "aal1", hasFactor: false, factorId: null, error: "" };
   const [mfa, setMfa] = useState(isSupabaseConfigured ? { ...noMfa, ready: false } : noMfa);
 
   const refreshMfa = useCallback(async () => {
     if (!supabase) return;
     try {
-      const [{ data: aal }, { data: factors }] = await Promise.all([
+      const [{ data: aal, error: e1 }, { data: factors, error: e2 }] = await Promise.all([
         supabase.auth.mfa.getAuthenticatorAssuranceLevel(),
         supabase.auth.mfa.listFactors(),
       ]);
+      // výpadok nesmie vyzerať ako „účet nemá autentifikátor“ — inak by stránka
+      // žiadala nastaviť nový (audit vlna 11)
+      if (e1 || e2) throw e1 || e2;
       const verified = (factors?.totp || []).filter((f) => f.status === "verified");
-      setMfa({ ready: true, level: aal?.currentLevel || "aal1", hasFactor: verified.length > 0, factorId: verified[0]?.id || null });
-    } catch {
-      setMfa((m) => ({ ...m, ready: true }));
+      setMfa({ ready: true, level: aal?.currentLevel || "aal1", hasFactor: verified.length > 0, factorId: verified[0]?.id || null, error: "" });
+    } catch (e) {
+      setMfa((m) => ({ ...m, ready: true, error: e?.message || "Nepodarilo sa overiť druhý faktor." }));
     }
   }, []);
 
@@ -222,7 +225,8 @@ export function useAuth() {
   useEffect(() => {
     if (!supabase) return;
     if (!userId) { setRole(null); setRoleError(""); setDoctorName(""); setMfa(noMfa); return; }
-    setMfa((m) => ({ ...m, ready: false }));
+    // iný účet na tom istom počítači nesmie ani na chvíľu zdediť rolu a overenie predošlého
+    setRole(null); setDoctorName(""); setMfa({ ...noMfa, ready: false });
     refreshMfa();
     loadRole();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -251,9 +255,10 @@ export function useAuth() {
     const { error } = await supabase.auth.signInWithPassword({ email, password });
     if (error) throw new Error("Nesprávny e-mail alebo heslo.");
   };
-  const signOut = () => supabase?.auth.signOut();
+  // odhlási len tento prehliadač — telefón a druhý počítač ostanú prihlásené
+  const signOut = () => supabase?.auth.signOut({ scope: "local" });
 
-  return { isSupabase: isSupabaseConfigured, session, ready, signIn, signOut, role, roleError, reloadRole: loadRole, doctorName, mfa, mfaEnroll, mfaVerify };
+  return { isSupabase: isSupabaseConfigured, session, ready, signIn, signOut, role, roleError, reloadRole: loadRole, doctorName, mfa, reloadMfa: refreshMfa, mfaEnroll, mfaVerify };
 }
 
 // --- hlavný hook s dátami a akciami ---
@@ -265,6 +270,10 @@ export function useBookingData(isStaff, enabled = true) {
   const [settings, setSettings] = useState(() => (isSupabaseConfigured ? defaultSettings : loadJson(USG_SETTINGS_KEY, defaultSettings)));
   const [pricelist, setPricelist] = useState(() => (isSupabaseConfigured ? defaultPricelist : normalizePricelist(loadJson(USG_PRICELIST_KEY, defaultPricelist))));
   const [loading, setLoading] = useState(isSupabaseConfigured);
+  // čo sa z databázy naozaj načítalo aspoň raz — bez toho sa nesmie ukladať
+  // (formulár by prepísal skutočné nastavenia predvolenými; audit vlna 11)
+  const [loaded, setLoaded] = useState({ settings: !isSupabaseConfigured, pricelist: !isSupabaseConfigured, orders: !isSupabaseConfigured });
+  const markLoaded = (k) => setLoaded((l) => (l[k] ? l : { ...l, [k]: true }));
 
   // localStorage perzistencia (len demo režim)
   useEffect(() => { if (!isSupabaseConfigured) localStorage.setItem(USG_ORDERS_KEY, JSON.stringify(orders)); }, [orders]);
@@ -280,7 +289,7 @@ export function useBookingData(isStaff, enabled = true) {
       supabase.from("settings").select("key, value"),
     ]);
     if (!slotsRes.error) setOpenSlots(groupSlots(slotsRes.data));
-    if (!priceRes.error && priceRes.data.length > 0) setPricelist(pricelistFromRows(priceRes.data));
+    if (!priceRes.error) { if (priceRes.data.length > 0) setPricelist(pricelistFromRows(priceRes.data)); markLoaded("pricelist"); }
     if (!settingsRes.error && settingsRes.data.length > 0) {
       const kv = Object.fromEntries(settingsRes.data.map((r) => [r.key, r.value]));
       // Personál číta zoznam lekárov (aj s e-mailmi) priamo z settings;
@@ -306,19 +315,24 @@ export function useBookingData(isStaff, enabled = true) {
         invoicePzs: kv.invoice_pzs || "",
         smsVerify: kv.usg_sms_verify === "on", // overenie telefónu SMS kódom (usg-otp-001)
       });
+      markLoaded("settings");
     }
     if (isStaff) {
       const { data, error } = await selectAllRows(() => supabase.from("orders").select("*", { count: "exact" }).order("slot_date").order("slot_time").order("id"));
-      if (!error) setOrders(data.map(orderFromRow));
+      if (error) throw new Error(error.message || "Nepodarilo sa načítať objednávky.");
+      setOrders(data.map(orderFromRow));
+      markLoaded("orders");
     } else {
       const { data, error } = await selectAllRows(() => supabase.rpc("get_booked_slots", {}, { count: "exact" }).order("slot_date").order("slot_time"));
       if (!error) setOccupiedRemote(data.map((r) => ({ date: r.slot_date, time: r.slot_time.slice(0, 5) })));
     }
-    if (slotsRes.error) throw new Error(slotsRes.error.message || "Nepodarilo sa načítať termíny.");
+    const failed = slotsRes.error || (isStaff && (settingsRes.error || priceRes.error));
+    if (failed) throw new Error(failed.message || "Nepodarilo sa načítať termíny.");
   }, [isStaff]);
   const [loadError, setLoadError] = useState("");
+  const [loadedAt, setLoadedAt] = useState(0); // čas posledného úspešného načítania
   const reload = useCallback(async () => {
-    try { await reloadInner(); setLoadError(""); }
+    try { await reloadInner(); setLoadError(""); setLoadedAt(Date.now()); }
     catch (e) { setLoadError(e?.message || "Nepodarilo sa načítať dáta."); }
     finally { setLoading(false); }
   }, [reloadInner]);
@@ -339,7 +353,9 @@ export function useBookingData(isStaff, enabled = true) {
         .subscribe();
       const onFocus = () => reload();
       window.addEventListener("focus", onFocus);
-      return () => { clearTimeout(timer); supabase.removeChannel(channel); window.removeEventListener("focus", onFocus); };
+      // poistka každú minútu — živé spojenie môže potichu vypadnúť (audit vlna 11)
+      const poll = setInterval(() => { if (!document.hidden) reload(); }, 60000);
+      return () => { clearTimeout(timer); clearInterval(poll); supabase.removeChannel(channel); window.removeEventListener("focus", onFocus); };
     }
     const interval = setInterval(reload, 30000);
     window.addEventListener("focus", reload);
@@ -385,8 +401,7 @@ export function useBookingData(isStaff, enabled = true) {
       const f = files[i];
       const safeName = f.name.replace(/[^\w.\-]+/g, "_").slice(-80);
       const path = `${order.id}/${i}-${safeName}`;
-      const { error: upError } = await supabase.storage.from("prilohy").upload(path, f, { contentType: f.type || undefined });
-      if (upError) throw new Error(`Prílohu ${f.name} sa nepodarilo nahrať: ${upError.message}`);
+      await uploadAttachment(path, f);
       attachments.push({ name: f.name, path });
     }
     const rpcParams = {
@@ -486,8 +501,10 @@ export function useBookingData(isStaff, enabled = true) {
         : o)));
       return;
     }
-    const { error } = await supabase.from("orders").update({ status, status_note: statusNote }).eq("id", orderId);
+    const { data, error } = await supabase.from("orders").update({ status, status_note: statusNote })
+      .eq("id", orderId).in("status", STATUS_FROM[status] || []).select("id");
     throwIf(error);
+    if (!data || data.length === 0) { await reload(); throw new Error(STATUS_STALE); }
     await reload();
   };
 
@@ -527,13 +544,18 @@ export function useBookingData(isStaff, enabled = true) {
     const times = generateWindowSlots(align5(timeFrom), align5(timeTo), 5);
     if (times.length === 0) throw new Error("Zadajte platné časové okno — „čas do“ musí byť neskôr ako „čas od“.");
     const days = [];
+    const todayIso = toISODate(new Date());
+    if (dateTo < todayIso) throw new Error("Minulé dni nemožno otvoriť.");
     const d = new Date(`${dateFrom}T12:00:00`);
     const end = new Date(`${dateTo}T12:00:00`);
     while (d <= end) {
       const dow = d.getDay();
-      if (!skipWeekends || (dow !== 0 && dow !== 6)) days.push(toISODate(d));
+      const iso = toISODate(d);
+      if (iso >= todayIso && (!skipWeekends || (dow !== 0 && dow !== 6))) days.push(iso);
       d.setDate(d.getDate() + 1);
     }
+    if (days.length === 0) throw new Error("V rozsahu nie je žiadny deň na otvorenie (soboty a nedele sa preskakujú).");
+    if (days.length > 92) throw new Error("Naraz možno otvoriť najviac 92 dní — skontrolujte dátumy.");
     if (!supabase) {
       setOpenSlots((prev) => {
         const next = { ...prev };
@@ -567,10 +589,23 @@ export function useBookingData(isStaff, enabled = true) {
   };
 
   // hromadné zatvorenie voľných buniek (blok v kalendári) — jeden dotaz namiesto N
+  const needOrders = () => { if (!loaded.orders || loadError) throw new Error("Objednávky sa nepodarilo načítať — termíny teraz nezatvárajte. Skúste „Obnoviť“."); };
+  // obsadené bunky dňa priamo z databázy — zoznam v prehliadači môže byť pár sekúnd starý
+  // a medzitým sa mohol objednať pacient (audit vlna 11)
+  const bookedNow = async (date) => {
+    let list = orders.filter((o) => o.date === date);
+    if (supabase) {
+      const { data, error } = await supabase.from("orders").select("slot_date, slot_time, duration_min, status").eq("slot_date", date);
+      throwIf(error);
+      list = (data || []).map((r) => ({ date: r.slot_date, time: (r.slot_time || "").slice(0, 5), durationMin: r.duration_min == null ? 10 : Number(r.duration_min), status: r.status }));
+    }
+    return new Set(list.filter(isSlotOccupying).flatMap(expandOrderCells).map((c) => c.time));
+  };
   const closeSlots = async (date, times) => {
+    needOrders();
     const list = [...new Set(times || [])];
     if (list.length === 0) return;
-    const bookedTimes = new Set(orders.filter((o) => o.date === date && isSlotOccupying(o)).flatMap(expandOrderCells).map((c) => c.time));
+    const bookedTimes = await bookedNow(date);
     const freeTimes = list.filter((t) => !bookedTimes.has(t));
     if (freeTimes.length === 0) return;
     if (!supabase) {
@@ -584,11 +619,10 @@ export function useBookingData(isStaff, enabled = true) {
   };
 
   const closeDay = async (date) => {
+    needOrders();
     // celé trvanie objednávky (nie len začiatok) — inak by „Zavrieť voľné"
     // zmazalo bunky, na ktorých objednávka reálne sedí
-    const bookedTimes = new Set(
-      orders.filter((o) => o.date === date && isSlotOccupying(o)).flatMap(expandOrderCells).map((c) => c.time)
-    );
+    const bookedTimes = await bookedNow(date);
     if (!supabase) {
       setOpenSlots((prev) => ({ ...prev, [date]: (prev[date] || []).filter((slot) => bookedTimes.has(slot.time)) }));
       return;
@@ -625,8 +659,9 @@ export function useBookingData(isStaff, enabled = true) {
       setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, doctor } : o)));
       return;
     }
-    const { error } = await supabase.from("orders").update({ doctor }).eq("id", orderId);
+    const { data, error } = await supabase.from("orders").update({ doctor }).eq("id", orderId).in("status", ["new", "confirmed"]).select("id");
     throwIf(error);
+    if (!data || data.length === 0) { await reload(); throw new Error(STATUS_STALE); }
     await reload();
   };
 
@@ -653,10 +688,11 @@ export function useBookingData(isStaff, enabled = true) {
   const saveSettings = async (next) => {
     // demo: merge — sekcie ukladajú len svoje polia, ostatné sa nesmú stratiť
     if (!supabase) { setSettings((prev) => ({ ...prev, ...next })); return; }
+    if (!loaded.settings) throw new Error("Nastavenia sa ešte nenačítali — nič sa neuložilo. Obnovte stránku a skúste znova.");
     // iban/beneficiary sa z aplikácie neukladajú (chránené databázou — audit vlna 8)
-    const rows = [
-      { key: "doctors", value: JSON.stringify(next.doctors || []) },
-    ];
+    // každá sekcia posiela len svoje polia — lekári sa neprepíšu pri ukladaní platby (audit vlna 11)
+    const rows = [];
+    if (next.doctors !== undefined) rows.push({ key: "doctors", value: JSON.stringify(next.doctors || []) });
     // doplatkové hodiny posiela len sekcia „Nastavenia platby"
     if (next.referralFrom !== undefined) {
       rows.push({ key: "referral_from", value: next.referralFrom || "" });
@@ -675,13 +711,16 @@ export function useBookingData(isStaff, enabled = true) {
         { key: "invoice_pzs", value: next.invoicePzs || "" },
       );
     }
+    if (rows.length === 0) return;
     const { error } = await supabase.from("settings").upsert(rows, { onConflict: "key" });
     throwIf(error);
     await reload();
   };
 
   const savePricelist = async (list) => {
+    if (list.length === 0) throw new Error("Cenník nemôže byť prázdny.");
     if (!supabase) { setPricelist(list); return; }
+    if (!loaded.pricelist) throw new Error("Cenník sa ešte nenačítal — nič sa neuložilo. Obnovte stránku a skúste znova.");
     const rows = list.map((item, i) => ({
       id: item.id, label: item.label,
       price_self: item.priceSelf, price_referral: item.priceReferral,
@@ -693,7 +732,8 @@ export function useBookingData(isStaff, enabled = true) {
     throwIf(error);
     if (rows.length > 0) {
       const ids = rows.map((r) => `"${r.id}"`).join(",");
-      await supabase.from("pricelist").update({ active: false }).not("id", "in", `(${ids})`);
+      const { error: offError } = await supabase.from("pricelist").update({ active: false }).not("id", "in", `(${ids})`);
+      throwIf(offError);
     }
     await reload();
   };
@@ -824,7 +864,8 @@ export function useBookingData(isStaff, enabled = true) {
     }));
   };
 
-  const pendingCount = orders.filter((o) => o.status === "new").length;
+  // minulé „nové“ už nie sú na potvrdenie (sú v „Neuzavreté z minulých dní“)
+  const pendingCount = orders.filter((o) => o.status === "new" && o.date >= toISODate(new Date())).length;
 
   // overenie telefónu SMS kódom — demo režim: pevný kód 123456
   const sendOtp = async (phone) => {
@@ -844,7 +885,7 @@ export function useBookingData(isStaff, enabled = true) {
   };
 
   return {
-    isSupabase: isSupabaseConfigured, loading, loadError, reload, sendOtp, verifyOtp,
+    isSupabase: isSupabaseConfigured, loading, loaded, loadError, loadedAt, reload, sendOtp, verifyOtp,
     orders, occupied, openSlots, settings, pricelist, pendingCount,
     addOrder, addStaffOrder, setStatus, setPaid, reschedule, changeDoctor, updatePatient, openWindow, closeSlot, closeSlots, closeDay,
     saveSettings, savePricelist, savePricelistOrder, getMonthlyStats,

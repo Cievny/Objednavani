@@ -285,7 +285,7 @@ function Stats({ stats }) {
   );
 }
 
-export default function ConsultAdminApp({ role = "superadmin", backHref = "#/sprava" }) {
+export default function ConsultAdminApp({ role = "superadmin" }) {
   const canReply = role === "superadmin" || role === "lekar";
   const c = useConsultRequests(true);
   const { reload } = c;
@@ -327,7 +327,6 @@ export default function ConsultAdminApp({ role = "superadmin", backHref = "#/spr
 
   return (
     <div className="space-y-4" data-testid="konz-admin">
-      <p className="text-sm text-muted"><a href={backHref} className="hover:underline">← Späť do správy</a></p>
       <Card>
         <div className="flex flex-wrap items-start gap-3">
           <div className="grow min-w-0">
@@ -345,7 +344,7 @@ export default function ConsultAdminApp({ role = "superadmin", backHref = "#/spr
         </div>
       </Card>
 
-      {c.error && <Callout tone="danger" role="alert" data-testid="konz-admin-error">{c.error}</Callout>}
+      {c.error && <Callout tone="danger" role="alert" data-testid="konz-admin-error">{c.error}{c.list.length > 0 ? " Zobrazený zoznam nemusí byť aktuálny." : ""}</Callout>}
 
       <div className="flex flex-wrap gap-2" role="tablist" aria-label="Konzultácie">
         <button type="button" role="tab" aria-selected={tab === "new"} className={tabCls(tab === "new")} onClick={() => { setTab("new"); setOpenId(""); }} data-testid="konz-tab-new">Na vybavenie ({open.length + failed.length})</button>
@@ -366,7 +365,7 @@ export default function ConsultAdminApp({ role = "superadmin", backHref = "#/spr
               <button key={k} type="button" aria-pressed={cat === k} className={chipCls(cat === k)} onClick={() => setCat(k)} title={CATEGORIES[k].long} data-testid={`konz-cat-${k}`}>{CATEGORIES[k].label} ({counts[k]})</button>
             ))}
           </div>
-          {shown.length === 0 ? <Card className="text-center text-muted" data-testid="konz-empty">{cat === "all" ? "Žiadne žiadosti na vybavenie." : "V tejto skupine nie je žiadna žiadosť."}</Card> : (
+          {shown.length === 0 ? (c.error && c.list.length === 0 ? null : <Card className="text-center text-muted" data-testid="konz-empty">{cat === "all" ? "Žiadne žiadosti na vybavenie." : "V tejto skupine nie je žiadna žiadosť."}</Card>) : (
             <ul className="space-y-3">
               {shown.map((r) => (
                 <RequestCard key={r.id} r={r} canReply={canReply} locked={c.needsUpgrade} expanded={openId === r.id} onToggle={() => setOpenId(openId === r.id ? "" : r.id)} onResolve={resolve} forwardEmail={c.forwardEmail} angioExams={c.angioExams} />

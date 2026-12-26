@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { supabase, isSupabaseConfigured, patientDbError, normOrderId, slotsFromIso, selectAllRows } from "./supabaseClient.js";
-import { defaultSettings, toISODate, loadJson, genSlots, normalizeDoctors, normalizePhone } from "./booking.jsx";
+import { supabase, isSupabaseConfigured, patientDbError, uploadAttachment, normOrderId, slotsFromIso, selectAllRows, STATUS_FROM, STATUS_STALE } from "./supabaseClient.js";
+import { defaultSettings, toISODate, loadJson, genSlots, normalizeDoctors } from "./booking.jsx";
+import { normalizePhone, phoneProblem } from "./phone.js";
 
 // predvyplnené CT typy vyšetrení (demo aj prvé naplnenie)
 export const defaultCtPricelist = [
@@ -56,6 +57,7 @@ export const CT_ORDERS_KEY = "ctOrders_v1";
 export const CT_WAITLIST_KEY = "ctWaitlist_v1"; // demo: zásobník žiadostí o CT bez termínu
 export const ANGIO_ORDERS_KEY = "angioOrders_v1";
 const DEMO_INVOICES_KEY = "usgInvoices_v1"; // spoločná demo kniha faktúr
+const NOT_LOADED = "Nastavenia sa ešte nenačítali — nič sa neuložilo. Obnovte stránku a skúste znova.";
 
 const groupSlots = (rows) => {
   const map = {};
@@ -81,14 +83,28 @@ function useSharedSettings() {
   return settings;
 }
 
+// Obnova každú minútu a pri návrate do okna (len pri databáze) — audit vlna 11
+export function useAutoReload(reload, ms = 60000, on = true) {
+  useEffect(() => {
+    if (!supabase || !on) return;
+    const iv = setInterval(() => { if (!document.hidden) reload(); }, ms);
+    const onFocus = () => reload();
+    window.addEventListener("focus", onFocus);
+    return () => { clearInterval(iv); window.removeEventListener("focus", onFocus); };
+  }, [reload, ms, on]);
+}
+
 // ---------- A) AD-HOC PLATBY ----------
 export function useAdhocData() {
   const settings = useSharedSettings();
   const [payments, setPayments] = useState(() => (isSupabaseConfigured ? [] : loadJson(ADHOC_KEY, [])));
+  const [loading, setLoading] = useState(isSupabaseConfigured);
+  const [loadError, setLoadError] = useState("");
 
   const reload = useCallback(async () => {
     if (!supabase) { setPayments(loadJson(ADHOC_KEY, [])); return; }
     const { data, error } = await supabase.from("adhoc_payments").select("*").order("created_at", { ascending: false });
+    setLoading(false); setLoadError(error ? error.message || "Platby sa nepodarilo načítať." : "");
     if (!error) setPayments((data || []).map((r) => ({
       id: r.id, itemName: r.item_name, amount: Number(r.amount), variableSymbol: r.variable_symbol,
       patientName: r.patient_name || "", email: r.email || "", paid: Boolean(r.paid),
@@ -96,6 +112,7 @@ export function useAdhocData() {
     })));
   }, []);
   useEffect(() => { reload(); }, [reload]);
+  useAutoReload(reload); // banka páruje platby priebežne — stav sa obnovuje sám
 
   // vytvorí platbu, vráti { id, variableSymbol }
   const createPayment = async (itemName, amount, patientName, email) => {
@@ -149,7 +166,7 @@ export function useAdhocData() {
     if (error) throw new Error(error.message || "E-mail sa nepodarilo poslať.");
   };
 
-  return { isSupabase: isSupabaseConfigured, settings, payments, createPayment, markPaid, resendEmail, reload };
+  return { isSupabase: isSupabaseConfigured, settings, payments, loading, loadError, createPayment, markPaid, resendEmail, reload };
 }
 
 // ---------- B) AMBULANCIE BEZ POPLATKU — konfigurácie ----------
@@ -204,12 +221,13 @@ export function useCtWaitlist(isStaff, onChanged) {
     if (error) {
       // tabuľka ešte neexistuje (skript nebol spustený) → zásobník v správe skryť; iná chyba → ukázať
       const missing = error.code === "42P01" || error.code === "PGRST205" || (/ct_waitlist/.test(error.message || "") && /not exist|schema cache/i.test(error.message || ""));
-      setReady(!missing); setLoadError(missing ? "" : error.message || "Zásobník sa nepodarilo načítať."); setList([]);
+      setReady(!missing); setLoadError(missing ? "" : error.message || "Zásobník sa nepodarilo načítať."); if (missing) setList([]);
       return;
     }
     setReady(true); setLoadError(""); setList((data || []).map(waitRow));
   }, [isStaff]);
   useEffect(() => { reload(); }, [reload]);
+  useAutoReload(reload, 60000, isStaff); // nové žiadosti lekárov pribúdajú aj počas otvorenej stránky
 
   // prideliť termín → potvrdená objednávka (pacient dostane SMS / e-mail)
   const assign = async (id, date, time) => {
@@ -266,6 +284,10 @@ function useClinicData(cfg, isStaff) {
   // personál neukladá nastavenia nad nenačítanými dátami); loadError = posledná chyba načítania
   const [loading, setLoading] = useState(isSupabaseConfigured);
   const [loadError, setLoadError] = useState("");
+  const [loadedAt, setLoadedAt] = useState(0); // čas posledného úspešného načítania
+  // čo sa z databázy naozaj načítalo aspoň raz — bez toho sa nesmie ukladať ani zatvárať (audit vlna 11)
+  const [loaded, setLoaded] = useState({ pricelist: !isSupabaseConfigured, doctors: !isSupabaseConfigured, notes: !isSupabaseConfigured, orders: !isSupabaseConfigured });
+  const markLoaded = (k) => setLoaded((l) => (l[k] ? l : { ...l, [k]: true }));
 
   const reloadInner = useCallback(async () => {
     if (!supabase) {
@@ -285,6 +307,7 @@ function useClinicData(cfg, isStaff) {
         const m = Object.fromEntries((data || []).map((r) => [r.key, r.value]));
         if (cfg.notesKey) setNotes(!(cfg.notesKey in m) ? (cfg.defaultNotes || "") : (m[cfg.notesKey] || ""));
         if (cfg.smsVerifyKey) setSmsVerify(m[cfg.smsVerifyKey] === "on");
+        markLoaded("notes");
       }
     }
     const [slotsRes, priceRes] = await Promise.all([
@@ -292,6 +315,7 @@ function useClinicData(cfg, isStaff) {
       supabase.from(T.pricelist).select("*").eq("active", true).order("sort_order"),
     ]);
     if (!slotsRes.error) setOpenSlots(groupSlots(slotsRes.data));
+    if (!priceRes.error) markLoaded("pricelist");
     if (!priceRes.error && priceRes.data.length > 0) setPricelist(priceRes.data.map((r) => ({
       id: r.id, label: r.label, description: r.description || "", about: r.about || "", instructions: r.instructions || "",
       requiresReferral: r.requires_referral !== false, // CT stĺpec nemá → vždy true
@@ -299,16 +323,20 @@ function useClinicData(cfg, isStaff) {
     })));
     // lekári: personál z settings (aj s e-mailmi), pacient cez public RPC bez e-mailov
     if (isStaff) {
-      const { data } = await supabase.from("settings").select("value").eq("key", cfg.doctorsKey).maybeSingle();
-      let list = []; try { list = JSON.parse(data?.value || "[]"); } catch { list = []; }
-      setDoctors(normalizeDoctors(list));
+      const { data, error } = await supabase.from("settings").select("value").eq("key", cfg.doctorsKey).maybeSingle();
+      if (!error) {
+        let list = []; try { list = JSON.parse(data?.value || "[]"); } catch { list = []; }
+        setDoctors(normalizeDoctors(list)); markLoaded("doctors");
+      }
     } else {
       const { data } = await supabase.rpc(R.doctors);
       setDoctors(normalizeDoctors(Array.isArray(data) ? data : []));
     }
     if (isStaff) {
       const { data, error } = await selectAllRows(() => supabase.from(T.orders).select("*", { count: "exact" }).order("slot_date").order("slot_time").order("id"));
-      if (!error) setOrders((data || []).map((r) => ({
+      // výpadok nesmie vyzerať ako prázdny deň — ostáva posledný zoznam a hlási sa chyba
+      if (error) throw new Error(error.message || "Nepodarilo sa načítať objednávky.");
+      setOrders((data || []).map((r) => ({
         id: r.id, patientName: r.patient_name, birthDate: r.birth_date || "", insurance: r.insurance || "",
         phone: r.phone || "", email: r.email || "", reason: r.reason || "",
         exam: { typeId: r.exam_type_id || "", label: r.exam_label || "" },
@@ -323,6 +351,7 @@ function useClinicData(cfg, isStaff) {
         clinical: r.clinical && typeof r.clinical === "object" ? r.clinical : {},
         attachments: Array.isArray(r.attachments) ? r.attachments : [],
       })));
+      markLoaded("orders");
       if (T.callbacks) {
         const [cbRes, smsRes] = await Promise.all([
           supabase.from(T.callbacks).select("*").order("created_at", { ascending: false }),
@@ -333,6 +362,7 @@ function useClinicData(cfg, isStaff) {
           source: r.source || "", status: r.status, statusNote: r.status_note || "", createdAt: r.created_at || "", updatedAt: r.updated_at || "",
         })));
         if (smsRes && !smsRes.error) setCallbackSmsTo(smsRes.data?.value || "");
+        if (cbRes.error) throw new Error(cbRes.error.message || "Nepodarilo sa načítať spätné volania.");
       }
     } else {
       const { data, error } = await selectAllRows(() => supabase.rpc(R.booked, {}, { count: "exact" }).order("slot_date").order("slot_time"));
@@ -341,7 +371,7 @@ function useClinicData(cfg, isStaff) {
     if (slotsRes.error) throw new Error(slotsRes.error.message || "Nepodarilo sa načítať termíny.");
   }, [isStaff, cfg]);
   const reload = useCallback(async () => {
-    try { await reloadInner(); setLoadError(""); }
+    try { await reloadInner(); setLoadError(""); setLoadedAt(Date.now()); }
     catch (e) { setLoadError(e?.message || "Nepodarilo sa načítať dáta."); }
     finally { setLoading(false); }
   }, [reloadInner]);
@@ -423,7 +453,8 @@ function useClinicData(cfg, isStaff) {
       next[date] = (next[date] || []).filter((s) => s.time !== time);
       localStorage.setItem(K.slots, JSON.stringify(next)); setOpenSlots(next); return;
     }
-    const { error } = await supabase.from(T.slots).delete().eq("slot_date", date).eq("slot_time", time);
+    // cez server: bunku, ktorú si medzitým objednal pacient, nezavrie
+    const { error } = await supabase.rpc(R.closeFree, { p_date: date, p_times: [time] });
     if (error) throw new Error(error.message);
     await reload();
   };
@@ -471,8 +502,7 @@ function useClinicData(cfg, isStaff) {
       const f = files[i];
       const safe = f.name.replace(/[^\w.\-]+/g, "_").slice(-80);
       const path = `${order.id}/${i}-${safe}`;
-      const { error: upErr } = await supabase.storage.from("prilohy").upload(path, f, { contentType: f.type || undefined });
-      if (upErr) throw new Error(`Prílohu ${f.name} sa nepodarilo nahrať: ${upErr.message}`);
+      await uploadAttachment(path, f);
       attachments.push({ name: f.name, path });
     }
     const { error } = await supabase.rpc(R.create, {
@@ -537,8 +567,10 @@ function useClinicData(cfg, isStaff) {
         ? { ...o, status, statusNote, rejectedAt: status === "rejected" ? new Date().toISOString() : "" } : o));
       localStorage.setItem(K.orders, JSON.stringify(list)); setOrders(list); return;
     }
-    const { error } = await supabase.from(T.orders).update({ status, status_note: statusNote }).eq("id", id);
+    const { data, error } = await supabase.from(T.orders).update({ status, status_note: statusNote })
+      .eq("id", id).in("status", STATUS_FROM[status] || []).select("id");
     if (error) throw new Error(error.message);
+    if (!data || data.length === 0) { await reload(); throw new Error(STATUS_STALE); }
     await reload();
   };
 
@@ -571,6 +603,8 @@ function useClinicData(cfg, isStaff) {
   };
 
   const savePricelist = async (list) => {
+    if (list.length === 0) throw new Error("Zoznam vyšetrení nemôže byť prázdny.");
+    if (!loaded.pricelist) throw new Error(NOT_LOADED);
     if (!supabase) { localStorage.setItem(K.pricelist, JSON.stringify(list)); setPricelist(list); return; }
     const rows = list.map((it, i) => ({ id: it.id, label: it.label, instructions: it.instructions || "",
       ...(cfg.extendedPricelist ? { description: it.description || "", about: it.about || "", requires_referral: it.requiresReferral !== false } : {}),
@@ -586,6 +620,7 @@ function useClinicData(cfg, isStaff) {
   };
 
   const saveDoctors = async (list) => {
+    if (!loaded.doctors) throw new Error(NOT_LOADED);
     if (!supabase) { localStorage.setItem(K.doctors, JSON.stringify(list)); setDoctors(normalizeDoctors(list)); return; }
     const { error } = await supabase.from("settings").upsert([{ key: cfg.doctorsKey, value: JSON.stringify(list || []) }], { onConflict: "key" });
     if (error) throw new Error(error.message);
@@ -594,6 +629,7 @@ function useClinicData(cfg, isStaff) {
 
   const saveNotes = async (text) => {
     if (!cfg.notesKey) return;
+    if (!loaded.notes) throw new Error(NOT_LOADED);
     const value = String(text || "");
     if (!supabase) { localStorage.setItem(K.notes, value); setNotes(value); return; }
     const { error } = await supabase.from("settings").upsert([{ key: cfg.notesKey, value }], { onConflict: "key" });
@@ -603,6 +639,7 @@ function useClinicData(cfg, isStaff) {
 
   const saveSmsVerify = async (on) => {
     if (!cfg.smsVerifyKey) return;
+    if (!loaded.notes) throw new Error(NOT_LOADED);
     const value = on ? "on" : "off";
     if (!supabase) { localStorage.setItem(K.smsVerify, value); setSmsVerify(on); return; }
     const { error } = await supabase.from("settings").upsert([{ key: cfg.smsVerifyKey, value }], { onConflict: "key" });
@@ -670,7 +707,7 @@ function useClinicData(cfg, isStaff) {
     if (!supabase) {
       const nm = String(name || "").trim().replace(/\s+/g, " "), ph = String(phone || "").trim();
       if (nm.length < 3) throw new Error("Zadajte prosím meno a priezvisko.");
-      if (ph.replace(/\D/g, "").length < 9) throw new Error("Zadajte platné telefónne číslo (napr. 0949 123 456).");
+      if (phoneProblem(ph)) throw new Error(phoneProblem(ph));
       const list = loadJson(K.callbacks, []);
       const id = "ZV-" + Math.random().toString(16).slice(2, 10).toUpperCase();
       list.unshift({ id, patientName: nm, phone: ph, phoneNorm: normalizePhone(ph).replace(/\D/g, ""), pref, source, status: "new", statusNote: "", createdAt: new Date().toISOString(), updatedAt: "" });
@@ -686,8 +723,9 @@ function useClinicData(cfg, isStaff) {
       const list = loadJson(K.callbacks, []).map((c) => (c.id === id ? { ...c, status, statusNote, updatedAt: new Date().toISOString() } : c));
       localStorage.setItem(K.callbacks, JSON.stringify(list)); setCallbacks(list); return;
     }
-    const { error } = await supabase.from(T.callbacks).update({ status, status_note: statusNote }).eq("id", id);
+    const { data, error } = await supabase.from(T.callbacks).update({ status, status_note: statusNote }).eq("id", id).select("id");
     if (error) throw new Error(error.message);
+    if (!data || data.length === 0) { await reload(); throw new Error("Žiadosť už neexistuje alebo k nej nemáte prístup."); }
     await reload();
   };
   const saveCallbackSmsTo = async (value) => {
@@ -699,10 +737,10 @@ function useClinicData(cfg, isStaff) {
   };
   const newCallbackCount = callbacks.filter((c) => c.status === "new").length;
 
-  const pendingCount = orders.filter((o) => o.status === "new").length;
+  const pendingCount = orders.filter((o) => o.status === "new" && o.date >= toISODate(new Date())).length; // minulé sú medzi neuzavretými
 
   return {
-    isSupabase: isSupabaseConfigured, loading, loadError, openSlots, orders, occupied, pricelist, doctors, notes, smsVerify, pendingCount,
+    isSupabase: isSupabaseConfigured, loading, loaded, loadError, loadedAt, openSlots, orders, occupied, pricelist, doctors, notes, smsVerify, pendingCount,
     openWindow, closeSlot, closeSlots, createOrder, createStaffOrder, setStatus, reschedule, updatePatient, savePricelist, saveDoctors, saveNotes,
     saveSmsVerify, sendOtp, verifyOtp, patientReschedule,
     // spätné volania len pre ambulancie s tabuľkou (angio); CT/USG dostanú null

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { supabase, isSupabaseConfigured } from "./supabaseClient.js";
+import { supabase, isSupabaseConfigured, selectAllRows } from "./supabaseClient.js";
 import { classify } from "./triaz.js";
 import { defaultAngioPricelist } from "./podappkyData.js";
 
@@ -118,14 +118,14 @@ export function useConsultRequests(isStaff) {
     const [rq, st, cs, ap] = await Promise.all([
       supabase.from("consult_requests").select("*").order("created_at", { ascending: true }).limit(1000),
       supabase.from("settings").select("key,value").in("key", ["consult_form", "consult_notify_email", "consult_forward_email"]),
-      supabase.from("consult_stats").select("done_on,topic,outcome,channel,reply_sent,wait_days").order("done_on", { ascending: false }).limit(5000),
+      selectAllRows(() => supabase.from("consult_stats").select("done_on,topic,outcome,channel,reply_sent,wait_days", { count: "exact" }).order("done_on", { ascending: false }).order("id")),
       supabase.from("angio_pricelist").select("id,label,sort_order").eq("active", true).order("sort_order", { ascending: true }),
     ]);
     setAngioExams(ap.error ? [] : (ap.data || []).map((p) => ({ id: p.id, label: p.label })));
     setLoading(false);
     const missing = (e, name) => e && (e.code === "42P01" || e.code === "PGRST205" || (new RegExp(name).test(e.message || "") && /not exist|schema cache/i.test(e.message || "")));
     if (rq.error) {
-      setError(missing(rq.error, "consult_requests") ? NEED_SQL : rq.error.message || "Žiadosti sa nepodarilo načítať."); setList([]); setStats([]);
+      setError(missing(rq.error, "consult_requests") ? NEED_SQL : rq.error.message || "Žiadosti sa nepodarilo načítať."); // posledný načítaný zoznam ostáva — výpadok nesmie vyzerať ako „nič nečaká“
       return;
     }
     // žiadosti vybavené ešte starším postupom (pred konzultacie-002) sa v prehľade neukazujú

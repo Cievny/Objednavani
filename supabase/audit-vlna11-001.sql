@@ -26,7 +26,8 @@
 -- 12  Rozdiely ostrej oproti repozitáru: USG najskôr na nasledujúci deň,
 --     „Som tu" pozná aj angiologickú ambulanciu, zoznam personálu vyžaduje MFA.
 -- 13  Personál nemôže vložiť objednávku mimo kontrolovaných funkcií.
--- 14  system_status(): stručný stav systému pre úvodný prehľad správy.
+-- 14  Vrátenie omylom uzavretej USG objednávky nepošle pacientovi znova potvrdenie.
+-- 15  system_status(): stručný stav systému pre úvodný prehľad správy.
 --
 -- Idempotentné. Spúšťať v projekte „USG objednavanie", po zabezpecenie-002.
 -- ============================================================
@@ -776,4 +777,14 @@ end $function$;
 revoke all on function system_status() from public, anon;
 grant execute on function system_status() to authenticated;
 
-select 'AUDIT-VLNA11-001: OK' as vysledok, fio_diag() as banka;
+select 'AUDIT-VLNA11-001: OK' as vysledok, fio_diag() as banka;-- vrátenie omylom uzavretej objednávky (Vykonané / Neprišiel → aktívna) nepošle
+-- pacientovi druhýkrát „termín potvrdený" (v ambulancii a na CT to už tak je)
+do $$
+begin
+  perform pg_temp.av11_patch('notify_order_emails', 'OLD.status <> ''confirmed'' and NEW.status = ''confirmed''',
+    'OLD.status = ''new'' and NEW.status = ''confirmed''', 'OLD.status = ''new'' and NEW.status = ''confirmed''');
+  perform pg_temp.av11_patch('notify_order_sms', 'OLD.status <> ''confirmed'' and NEW.status = ''confirmed''',
+    'OLD.status = ''new'' and NEW.status = ''confirmed''', 'OLD.status = ''new'' and NEW.status = ''confirmed''');
+end $$;
+
+

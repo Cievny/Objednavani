@@ -15,6 +15,10 @@ import { DelaySms } from "./delaySms.jsx";
 import { PatientQuestionnaire, QuestionnairePanel } from "./dotaznik.jsx";
 import { PatientEdit, PatientEditButton } from "./patientEdit.jsx";
 import { DayMailSettings } from "./dayMail.jsx";
+import { LoadGate, UnclosedPast, confirmStale, useDraft, useTab, useToday } from "./staffUi.jsx";
+import { matchesQuery } from "./search.js";
+import { phoneProblem } from "./phone.js";
+import { MAX_FILES, MAX_FILE_MB, addFiles, UrgentNote, useWizardBack, useLeaveWarning, findLostOrder } from "./patientForm.jsx";
 
 // ============================================================
 // Angiologická ambulancia č. 1 — objednávanie bez poplatku
@@ -49,7 +53,7 @@ const newAngioId = () => {
   let s = ""; for (let i = 0; i < b.length; i++) s += abc[b[i] % 32];
   return "ANG-" + s;
 };
-import { inputSmCls as inp } from "./ui.jsx";
+import { inputCls, inputSmCls as inp } from "./ui.jsx";
 const statuses = { new: "Nová", confirmed: "Potvrdená", done: "Vykonané", noshow: "Nedostavil sa", rejected: "Zrušená" };
 
 // všetky platné začiatky pre daný deň (súvislé voľné bunky jedného lekára) — pre presun personálom
@@ -86,23 +90,25 @@ function FormattedText({ text }) {
 }
 
 // ---------- Pacientske objednávanie (verejné) ----------
+const OFFLINE_RETRY = "Spojenie vypadlo a nevieme overiť, či objednávka prešla. Skontrolujte internet a ťuknite znova na „Objednať sa“ — ak už objednávka vznikla, druhú nevytvoríme.";
 function AngioBookingView({ data, landing = null, initialExamId = "" }) {
   const [step, setStep] = useState(1);
   const [examTypeId, setExamTypeId] = useState("");
   // odkaz s predvybraným vyšetrením (#/angio1/vysetrenie/<id>, napr. z odpovede na konzultáciu):
   // vyšetrenie sa vyberie raz pri otvorení; pacient ho môže zmeniť tlačidlom „Zmeniť"
   const preselected = useRef(false);
+  const autoStep = useRef(false); // krok sa zmenil sám (predvybrané vyšetrenie) — stránkou neposúvať
   useEffect(() => {
     if (preselected.current || !initialExamId || landing) return;
     const p = data.pricelist.find((x) => x.id === initialExamId);
     if (!p) return;
-    preselected.current = true;
+    preselected.current = true; autoStep.current = true;
     setExamTypeId(p.id); setStep(2);
   }, [initialExamId, landing, data.pricelist]);
   // vstup s jedným vyšetrením: predvybrať a preskočiť krok 1 (aj po „Nová objednávka")
   const landingExam = findLandingExam(landing, data.pricelist);
   useEffect(() => {
-    if (landingExam && step === 1 && !examTypeId) { setExamTypeId(landingExam.id); setStep(2); }
+    if (landingExam && step === 1 && !examTypeId) { autoStep.current = true; setExamTypeId(landingExam.id); setStep(2); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [landingExam?.id, step, examTypeId]);
   const [monthDate, setMonthDate] = useState(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1); });
@@ -125,7 +131,8 @@ function AngioBookingView({ data, landing = null, initialExamId = "" }) {
   const formStarted = useRef(0);
   useEffect(() => { if (step === 3) { if (!formStarted.current) formStarted.current = Date.now(); if (data.smsVerify) prewarmHumanPass(); } }, [step, data.smsVerify]);
   const sendOtp = async () => {
-    if (phoneDigits(form.phone).length < 9) { setErrs((x) => ({ ...x, phone: "Neplatné telefónne číslo (aspoň 9 číslic)." })); return; }
+    const bad = phoneProblem(form.phone);
+    if (bad) { setErrs((x) => ({ ...x, phone: bad })); document.getElementById("ang-phone")?.focus(); return; }
     setOtp((o) => ({ ...o, busy: true, msg: "" }));
     try {
       guardFor({ hp, startedAt: formStarted.current });
@@ -144,19 +151,31 @@ function AngioBookingView({ data, landing = null, initialExamId = "" }) {
     } catch (e) { setOtp((o) => ({ ...o, busy: false, msg: e?.message || String(e) })); }
   };
 
-  const handleFilePick = (e) => {
-    setMsg("");
+  const [fileMsg, setFileMsg] = useState("");
+  const [preparing, setPreparing] = useState(false); // zmenšuje sa fotka
+  const [slotLost, setSlotLost] = useState(""); // vybraný čas medzitým obsadil niekto iný
+  const pendingRef = useRef(null); // pokus, pri ktorom sa nevrátila odpoveď servera
+  const topRef = useRef(null);
+  const handleFilePick = async (e) => {
     const picked = Array.from(e.target.files || []);
-    const ok = [];
-    for (const f of picked) {
-      if (!/\.(pdf|jpe?g|png)$/i.test(f.name)) { setMsg(`Súbor ${f.name}: povolené sú len PDF, JPG a PNG.`); continue; }
-      if (f.size > 5 * 1024 * 1024) { setMsg(`Súbor ${f.name} je väčší ako 5 MB.`); continue; }
-      ok.push(f);
-    }
-    setFiles((prev) => [...prev, ...ok].slice(0, 3));
-    clearErr("files");
     e.target.value = "";
+    if (picked.length === 0) return;
+    setMsg(""); setFileMsg(""); setPreparing(true);
+    try { const r = await addFiles(files, picked); setFiles(r.files); setFileMsg(r.message); if (r.files.length) clearErr("files"); } finally { setPreparing(false); }
   };
+  useWizardBack(step, setStep, Boolean(done), landingExam || preselected.current ? 2 : 1);
+  useLeaveWarning(step === 3 && !done && Boolean(form.name || form.birthDate || form.phone || form.email || form.reason || files.length));
+  // po zmene kroku aj po odoslaní ukázať začiatok karty (na mobile by inak potvrdenie ostalo mimo obrazovky)
+  const firstRender = useRef(true);
+  useEffect(() => {
+    if (firstRender.current) { firstRender.current = false; return; }
+    if (autoStep.current) { autoStep.current = false; return; }
+    const el = topRef.current;
+    if (!el) return;
+    const { top } = el.getBoundingClientRect();
+    if (top < 0 || top > 160) el.scrollIntoView({ block: "start" });
+    if (done) el.focus({ preventScroll: true });
+  }, [step, done]);
 
   const examType = data.pricelist.find((p) => p.id === examTypeId) || null;
   const durationMin = (examType?.durationSlots || 3) * 5;
@@ -193,34 +212,65 @@ function AngioBookingView({ data, landing = null, initialExamId = "" }) {
     const e = {};
     if (form.name.trim().length < 3) e.name = "Zadajte meno a priezvisko.";
     if (!form.birthDate) e.birthDate = "Zadajte dátum narodenia.";
-    if (form.phone.replace(/\D/g, "").length < 9) e.phone = "Neplatné telefónne číslo (aspoň 9 číslic).";
+    if (phoneProblem(form.phone)) e.phone = phoneProblem(form.phone);
     if (!form.email.trim() || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(form.email.trim())) e.email = "Zadajte platný e-mail.";
     if (needsReferral && files.length === 0) e.files = "Priložte žiadanku (výmenný lístok) — môžete ju odfotiť.";
     if (data.smsVerify && !e.phone && !phoneVerified) e.phone = "Overte telefónne číslo SMS kódom.";
     if (!ack) e.ack = "Potvrďte, prosím, že ste sa oboznámili s podmienkami a informáciami o spracúvaní osobných údajov.";
     setErrs(e);
-    if (Object.keys(e).length > 0) { setMsg("Skontrolujte a doplňte zvýraznené polia."); return; }
+    if (Object.keys(e).length > 0) {
+      setMsg("Skontrolujte a doplňte zvýraznené polia.");
+      const first = ["name", "birthDate", "phone", "email", "files", "ack"].find((k) => e[k]);
+      const el = document.getElementById({ name: "ang-name", birthDate: "ang-birth", phone: "ang-phone", email: "ang-email", files: "ang-files" }[first]) || document.querySelector('[data-testid="angio-ack"]');
+      el?.focus(); el?.scrollIntoView({ block: "center" });
+      return;
+    }
+    if (preparing) { setMsg("Fotka sa ešte pripravuje — chvíľu počkajte a skúste to znova."); return; }
     setBusy(true); setMsg("");
+    const id = newAngioId();
+    const phone = normalizePhone(form.phone);
+    const accepted = (d) => { pendingRef.current = null; setDone(d); setFiles([]); };
+    // minulý pokus skončil výpadkom: ak objednávka predsa vznikla, druhú už nevytvárame
+    if (pendingRef.current) {
+      const lost = await findLostOrder(data.lookupOrder, pendingRef.current);
+      if (lost === undefined) { setMsg(OFFLINE_RETRY); setBusy(false); return; }
+      if (lost) { accepted(pendingRef.current.done); setBusy(false); return; }
+      pendingRef.current = null;
+    }
     try {
-      const id = newAngioId();
       await data.createOrder({ id, examTypeId, patientName: form.name.trim(), birthDate: form.birthDate || null,
-        insurance: form.insurance, phone: normalizePhone(form.phone), email: form.email.trim(), reason: form.reason.trim(), date, time,
+        insurance: form.insurance, phone, email: form.email.trim(), reason: form.reason.trim(), date, time,
         verifyToken: phoneVerified ? otp.token : "" }, files);
-      setDone({ id, date, time, label: examType?.label, needsReferral });
-      setFiles([]);
+      accepted({ id, date, time, label: examType?.label, needsReferral });
     } catch (err) {
       const m = err?.message || String(err);
+      if (err?.tech) {
+        // spojenie vypadlo po odoslaní — objednávka mohla vzniknúť; overíme to skôr, než dovolíme ďalší pokus
+        pendingRef.current = { id, phone, done: { id, date, time, label: examType?.label, needsReferral } };
+        const lost = await findLostOrder(data.lookupOrder, pendingRef.current);
+        if (lost) accepted(pendingRef.current.done);
+        else if (lost === null) { pendingRef.current = null; setMsg(m); } else setMsg(OFFLINE_RETRY);
+        return;
+      }
       setMsg(m);
-      if (err?.code === "SLOT_TAKEN" || /obsaden/i.test(m)) { setStep(2); setTime(""); } // termín medzičasom obsadený → späť na výber času s čerstvou ponukou
+      // termín medzičasom obsadený → späť na výber času s čerstvou ponukou (hláška je hore, aby ju bolo vidno)
+      if (err?.code === "SLOT_TAKEN" || /obsaden/i.test(m)) { setSlotLost(`${m} Vyplnené údaje ostali uložené.`); setMsg(""); setStep(2); setTime(""); }
       else if (/overen/i.test(m)) setOtp({ stage: "idle", phone: "", code: "", token: "", msg: "", busy: false, demoCode: "" });
     } finally { setBusy(false); }
   };
-  const ic = (k) => inp + (errs[k] ? " border-danger/40 ring-1 ring-danger/40" : "");
-  const Err = ({ k }) => errs[k] ? <p className="text-xs text-danger mt-1">{errs[k]}</p> : null;
+  const ic = (k) => inputCls + (errs[k] ? " border-danger/40 ring-1 ring-danger/40" : "");
+  const lbl = "block text-sm font-semibold text-ink mb-1";
+  const Err = ({ k }) => errs[k] ? <p className="text-sm text-danger mt-1" role="alert">{errs[k]}</p> : null;
+
+  const resetAll = () => {
+    setDone(null); setStep(1); setExamTypeId(""); setDate(""); setTime(""); setFiles([]); setFileMsg(""); setSlotLost(""); setMsg("");
+    setForm({ name: "", birthDate: "", insurance: "25", phone: "", email: "", reason: "" });
+    setOtp({ stage: "idle", phone: "", code: "", token: "", msg: "", busy: false, demoCode: "" }); setAck(false); setErrs({});
+  };
 
   if (done) {
     return (
-      <div className="bg-white rounded-xl border border-line p-6 text-center">
+      <div ref={topRef} tabIndex={-1} role="status" data-testid="angio-done" className="bg-white rounded-xl border border-line p-6 text-center scroll-mt-16 outline-none">
         <h2 className="text-xl font-semibold text-success mb-2">Objednávka je prijatá</h2>
         <p className="text-ink">{done.label}</p>
         <p className="text-ink">Termín: <b>{fmtLong(done.date)} o {done.time}</b></p>
@@ -229,16 +279,15 @@ function AngioBookingView({ data, landing = null, initialExamId = "" }) {
         <p className="text-sm text-warn bg-warn-soft border border-warn/30 rounded-lg px-3 py-2 mt-3 text-left"><b>Čas termínu je orientačný.</b> Ako pracovisko najvyššieho typu musíme niekedy prednostne ošetriť akútneho pacienta. Ďakujeme za pochopenie.</p>
         <p className="text-xs text-muted mt-2">Zmenu alebo zrušenie termínu vybavíte online cez odkaz v e-maili alebo v sekcii „Už máte objednávku?" (najneskôr 24 hodín vopred). Telefón/SMS len v naozaj nutných prípadoch – ozveme sa vám späť.</p>
         <div className="flex flex-wrap justify-center gap-2 mt-5">
-          <button type="button" onClick={() => { setDone(null); setStep(1); setExamTypeId(""); setDate(""); setTime(""); setForm({ name: "", birthDate: "", insurance: "25", phone: "", email: "", reason: "" }); setOtp({ stage: "idle", phone: "", code: "", token: "", msg: "", busy: false, demoCode: "" }); setAck(false); setErrs({}); }}
-            className="bg-brand hover:bg-brand-dark text-white text-sm font-semibold px-4 py-2 rounded-lg">Nová objednávka</button>
-          <a href="#/angio1" className="bg-soft hover:bg-line text-ink text-sm font-semibold px-4 py-2 rounded-lg">← Späť na stránku ambulancie</a>
+          <button type="button" onClick={resetAll} className="bg-brand hover:bg-brand-dark text-white text-sm font-semibold px-4 py-3 rounded-lg">Nová objednávka</button>
+          <a href="#/angio1" onClick={() => { resetAll(); window.scrollTo({ top: 0 }); }} className="bg-soft hover:bg-line text-ink text-sm font-semibold px-4 py-3 rounded-lg">← Späť na stránku ambulancie</a>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="bg-white rounded-xl border border-line p-5 md:p-6 space-y-5">
+    <div ref={topRef} className="bg-white rounded-xl border border-line p-5 md:p-6 space-y-5 scroll-mt-16">
       <h2 className="text-xl font-semibold text-brand">Objednanie na vyšetrenie <span className="text-sm font-normal text-muted">(bez poplatku)</span></h2>
       {step < 3 && data.requestCallback && (
         <p className="text-sm text-muted -mt-2">Nedarí sa vám objednať online?{" "}
@@ -271,6 +320,7 @@ function AngioBookingView({ data, landing = null, initialExamId = "" }) {
 
       {step === 2 && (
         <div className="space-y-4">
+          {slotLost && <div role="alert" data-testid="slot-lost" className="bg-danger-soft border border-danger/40 text-danger p-3 rounded-lg font-semibold">{slotLost}</div>}
           {landingExam
             ? (
               <div data-testid="landing-exam" className="border-2 border-brand bg-brand-soft rounded-lg p-3">
@@ -286,7 +336,7 @@ function AngioBookingView({ data, landing = null, initialExamId = "" }) {
                 )}
               </div>
             )
-            : <button onClick={() => setStep(1)} className="text-sm text-brand hover:underline">← Zmeniť vyšetrenie</button>}
+            : <button onClick={() => setStep(1)} className="text-sm text-brand hover:underline py-2">← Zmeniť vyšetrenie</button>}
           {!landingExam && <p className="text-sm text-muted">Vybrané: <b>{examType?.label}</b></p>}
           <div className="grid md:grid-cols-2 gap-5">
             <div>
@@ -312,35 +362,35 @@ function AngioBookingView({ data, landing = null, initialExamId = "" }) {
           <p data-testid="orientacny-termin" className="text-sm text-warn bg-warn-soft border border-warn/30 rounded-lg px-3 py-2">
             <b>Čas termínu je orientačný.</b> Ako pracovisko najvyššieho typu musíme niekedy prednostne ošetriť akútneho pacienta. Ďakujeme za pochopenie.
           </p>
-          {time && <button onClick={() => setStep(3)} className="bg-brand hover:bg-brand-dark text-white font-semibold py-3 px-5 rounded-lg">Pokračovať</button>}
+          {time && <button onClick={() => { setSlotLost(""); setStep(3); }} className="bg-brand hover:bg-brand-dark text-white font-semibold py-3 px-5 rounded-lg">Pokračovať</button>}
         </div>
       )}
 
       {step === 3 && (
         <div className="space-y-3 relative">
           <input {...honeypotProps} value={hp} onChange={(e) => setHp(e.target.value)} />
-          <button onClick={() => setStep(2)} className="text-sm text-brand hover:underline">← Späť na termín</button>
+          <button onClick={() => setStep(2)} className="text-sm text-brand hover:underline py-2">← Späť na termín</button>
           <p className="text-sm text-muted"><b>{examType?.label}</b> · {fmtLong(date)} o {time}</p>
           <div className="grid md:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-muted mb-1">Meno a priezvisko *</label>
-              <input className={ic("name")} placeholder="Ján Novák" value={form.name} onChange={set("name")} />
+              <label htmlFor="ang-name" className={lbl}>Meno a priezvisko *</label>
+              <input id="ang-name" autoComplete="name" aria-invalid={Boolean(errs.name)} className={ic("name")} placeholder="Ján Novák" value={form.name} onChange={set("name")} />
               <Err k="name" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-muted mb-1">Dátum narodenia *</label>
-              <BirthDateInput className={ic("birthDate")} value={form.birthDate} onChange={(v) => { setForm((f) => ({ ...f, birthDate: v })); clearErr("birthDate"); }} />
+              <label htmlFor="ang-birth" className={lbl}>Dátum narodenia *</label>
+              <BirthDateInput id="ang-birth" className={ic("birthDate")} value={form.birthDate} onChange={(v) => { setForm((f) => ({ ...f, birthDate: v })); clearErr("birthDate"); }} />
               <Err k="birthDate" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-muted mb-1">Zdravotná poisťovňa</label>
-              <select className={inp} value={form.insurance} onChange={set("insurance")}>
+              <label htmlFor="ang-insurance" className={lbl}>Zdravotná poisťovňa</label>
+              <select id="ang-insurance" className={inputCls} value={form.insurance} onChange={set("insurance")}>
                 {insuranceOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-muted mb-1">Telefón *</label>
-              <input className={ic("phone")} placeholder="+421 900 000 000" value={form.phone} onChange={set("phone")} />
+              <label htmlFor="ang-phone" className={lbl}>Telefón *</label>
+              <input id="ang-phone" type="tel" inputMode="tel" autoComplete="tel" aria-invalid={Boolean(errs.phone)} className={ic("phone")} placeholder="0949 123 456" value={form.phone} onChange={set("phone")} />
               <Err k="phone" />
               {data.smsVerify && (
                 <div data-testid="otp-box" className="mt-2 text-sm">
@@ -350,12 +400,12 @@ function AngioBookingView({ data, landing = null, initialExamId = "" }) {
                     <div className="space-y-2">
                       <p className="text-muted">Kód sme poslali SMS na <b>{otp.phone}</b>. Platí 10 minút.{otp.demoCode ? ` (demo: kód ${otp.demoCode})` : ""}</p>
                       <div className="flex gap-2">
-                        <input className={inp} inputMode="numeric" maxLength={6} placeholder="6-miestny kód" value={otp.code}
+                        <input className={inputCls} inputMode="numeric" autoComplete="one-time-code" aria-label="Kód zo SMS" maxLength={6} placeholder="6-miestny kód" value={otp.code}
                           onChange={(ev) => setOtp((o) => ({ ...o, code: ev.target.value.replace(/\D/g, "").slice(0, 6), msg: "" }))} />
                         <button type="button" onClick={verifyOtp} disabled={otp.busy || otp.code.length !== 6}
                           className="bg-brand disabled:opacity-50 text-white text-sm font-semibold px-4 py-2 rounded-lg shrink-0">Overiť kód</button>
                       </div>
-                      <button type="button" onClick={sendOtp} disabled={otp.busy} className="text-xs text-brand hover:underline">Poslať kód znova</button>
+                      <button type="button" onClick={sendOtp} disabled={otp.busy} className="text-sm text-brand hover:underline py-2">Poslať kód znova</button>
                     </div>
                   ) : (
                     <button type="button" onClick={sendOtp} disabled={otp.busy}
@@ -363,42 +413,44 @@ function AngioBookingView({ data, landing = null, initialExamId = "" }) {
                       {otp.busy ? "Posielam…" : "Poslať overovací SMS kód"}
                     </button>
                   )}
-                  {otp.msg && <p className="text-xs text-danger mt-1">{otp.msg}</p>}
+                  {otp.msg && <p className="text-sm text-danger mt-1" role="alert">{otp.msg}</p>}
                 </div>
               )}
             </div>
             <div>
-              <label className="block text-xs font-semibold text-muted mb-1">E-mail (na potvrdenie) *</label>
-              <input className={ic("email")} type="email" placeholder="jan.novak@…" value={form.email} onChange={set("email")} />
+              <label htmlFor="ang-email" className={lbl}>E-mail (na potvrdenie) *</label>
+              <input id="ang-email" className={ic("email")} type="email" autoComplete="email" aria-invalid={Boolean(errs.email)} placeholder="jan.novak@…" value={form.email} onChange={set("email")} />
               <Err k="email" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-muted mb-1">Dôvod / poznámka</label>
-              <input className={inp} placeholder="nepovinné" value={form.reason} onChange={set("reason")} />
+              <label htmlFor="ang-reason" className={lbl}>Dôvod / poznámka</label>
+              <input id="ang-reason" className={inputCls} placeholder="nepovinné" value={form.reason} onChange={set("reason")} />
             </div>
           </div>
           {/* Nahrávanie žiadanky — povinné podľa typu vyšetrenia */}
           <div className={errs.files ? "border border-danger/40 bg-danger-soft rounded-lg p-3" : needsReferral ? "border border-warn/30 bg-warn-soft rounded-lg p-3" : "border border-line bg-page rounded-lg p-3"}>
-            <label className="block text-xs font-semibold text-muted mb-1">
+            <label htmlFor="ang-files" className={lbl}>
               {needsReferral ? "Žiadanka (výmenný lístok) — odfoťte alebo nahrajte *" : "Žiadanka alebo lekárske správy — nepovinné"}{" "}
-              <span className="font-normal text-muted">(PDF, JPG, PNG — max 3 súbory po 5 MB)</span>
+              <span className="font-normal text-muted">(najviac {MAX_FILES} súbory; veľkú fotku zmenšíme za vás, PDF do {MAX_FILE_MB} MB)</span>
             </label>
-            <input type="file" accept=".pdf,.jpg,.jpeg,.png" multiple onChange={handleFilePick}
+            <input id="ang-files" type="file" accept=".pdf,.jpg,.jpeg,.png" multiple onChange={handleFilePick}
               className="block w-full text-sm text-muted file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:bg-brand-soft file:text-brand file:font-semibold hover:file:bg-line" />
             <Err k="files" />
+            {preparing && <p className="text-sm text-muted mt-1" role="status">Pripravujem fotku…</p>}
+            {fileMsg && <p className="text-sm text-danger font-semibold mt-1" role="alert" data-testid="file-msg">{fileMsg}</p>}
             {files.length > 0 && (
               <ul className="mt-2 space-y-1">
                 {files.map((f, i) => (
                   <li key={i} className="flex items-center justify-between text-sm bg-page border border-line rounded-lg px-3 py-1.5">
                     <span className="truncate">{f.name}</span>
-                    <button onClick={() => setFiles((p) => p.filter((_, j) => j !== i))} className="text-danger text-xs font-semibold shrink-0 ml-2">✕</button>
+                    <button type="button" aria-label={`Odstrániť prílohu ${f.name}`} onClick={() => setFiles((p) => p.filter((_, j) => j !== i))} className="text-danger hover:bg-danger-soft rounded-lg font-semibold shrink-0 ml-2 w-10 h-10">✕</button>
                   </li>
                 ))}
               </ul>
             )}
           </div>
           <ConsentAck checked={ack} onChange={(v) => { setAck(v); clearErr("ack"); }} error={errs.ack} testId="angio-ack" />
-          {msg && <p className="text-sm text-danger font-semibold">{msg}</p>}
+          {msg && <p className="text-sm text-danger font-semibold" role="alert" data-testid="angio-msg">{msg}</p>}
           <button onClick={submit} disabled={busy} className="bg-brand hover:bg-brand-dark disabled:opacity-50 text-white font-semibold py-3 px-5 rounded-lg">
             {busy ? "Odosielam…" : "Objednať sa (bez poplatku)"}
           </button>
@@ -716,7 +768,10 @@ function AngioOrderCard({ order, data, canManage, embedded = false }) {
           <input type="date" className={inp} min={toISODate(new Date())} value={rdate} onChange={(e) => setRdate(e.target.value)} />
           <div className="flex flex-wrap gap-2">
             {starts(rdate).map((s) => (
-              <button key={s.time} onClick={() => run(async () => { await data.reschedule(order.id, rdate, s.time); setResched(false); })}
+              <button key={s.time} disabled={busy} onClick={() => {
+                if (!window.confirm(`Presunúť: ${order.patientName}\n${fmtD(order.date)} o ${order.time} → ${fmtD(rdate)} o ${s.time}${order.notifyPatient === false ? "\n\nPacient má vypnuté správy — nový termín mu oznámte." : "\n\nPacient dostane správu o novom termíne."}`)) return;
+                run(async () => { await data.reschedule(order.id, rdate, s.time); setResched(false); });
+              }}
                 className="bg-white border border-line hover:border-brand text-brand text-xs font-semibold px-3 py-1.5 rounded-lg">{s.time}</button>
             ))}
             {starts(rdate).length === 0 && <p className="text-xs text-muted">Žiadne voľné časy v tento deň.</p>}
@@ -801,7 +856,7 @@ function AngioOrderRow({ order, data, canManage, showDate = false, defaultOpen =
             <span className="font-semibold text-sm text-ink truncate">{order.patientName}</span>
             <ArrivedBadge order={order} />
             {/* presun čakajúci na potvrdenie (lekár cez CT stránku, pacient zmenou termínu) */}
-            {order.status === "new" && /^(Žiadosť o presun|Termín zmenil pacient)/.test(order.statusNote || "") && (
+            {order.status === "new" && /^(Žiadosť o presun|Zmenená žiadosť|Termín zmenil pacient)/.test(order.statusNote || "") && (
               <span className="shrink-0 text-xs font-semibold px-2 py-0.5 rounded-full bg-warn-soft text-warn border border-warn/30" title={order.statusNote} data-testid="row-moved">↻ presun</span>
             )}
           </div>
@@ -821,15 +876,22 @@ function AngioOrderRow({ order, data, canManage, showDate = false, defaultOpen =
 
 // ---------- Správa ambulancie ----------
 // Správa ambulancie — zdieľaná aj CT pracoviskom (clinic="ct": bez spätných volaní, vlastné Nastavenia)
-export function AngioAdmin({ data, role, clinic = "angio", SettingsView = AngioSettings, doctorName = "" }) {
+// záložky v adrese: #/angio1/kalendar, #/ct/objednavky …
+const CLINIC_TABS = { kalendar: "calendar", objednavky: "orders", nove: "orders", volania: "callbacks", nastavenia: "settings" };
+const allLoaded = { pricelist: true, doctors: true, notes: true, orders: true };
+
+export function AngioAdmin({ data, role, clinic = "angio", SettingsView = AngioSettings, doctorName = "", base = "" }) {
   const canManage = role === "superadmin" || role === "sestra";
   // ručné pridanie pacienta (rucne-001) — všetky roly vrátane lekára; null = formulár zatvorený
   const [addOpen, setAddOpen] = useState(null);
   const addRef = useRef(null);
   const openAdd = (init = {}) => { setAddOpen({ ...init, k: Date.now() }); setTimeout(() => addRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 0); };
   const isSuper = role === "superadmin";
-  const [tab, setTab] = useState("overview");
-  const todayIso = toISODate(new Date());
+  const nav = useTab(base, CLINIC_TABS);
+  const { tab, setTab } = nav;
+  // po polnoci sa „dnes“ posunie samo — aj vybraný deň v kalendári, ak bol dnešný
+  const todayIso = useToday((prev, now) => { setSelDay((d) => (d === prev ? now : d)); setWFrom((d) => (d === prev ? now : d)); setWTo((d) => (d === prev ? now : d)); });
+  const loaded = data.loaded || allLoaded;
 
   const [wFrom, setWFrom] = useState(todayIso), [wTo, setWTo] = useState(todayIso);
   const [wtFrom, setWtFrom] = useState("07:30"), [wtTo, setWtTo] = useState("14:30"), [wDoctor, setWDoctor] = useState("");
@@ -844,13 +906,24 @@ export function AngioAdmin({ data, role, clinic = "angio", SettingsView = AngioS
 
   const active = data.orders.filter((o) => o.status !== "rejected");
   const pending = data.orders.filter((o) => o.status === "new" && o.date >= todayIso); // minulé „nové" už nie sú na potvrdenie
+  // minulé termíny, ktoré nikto neuzavrel (vykonané / neprišiel)
+  const unclosed = data.orders.filter((o) => o.date < todayIso && (o.status === "new" || o.status === "confirmed"))
+    .sort((a, b) => `${b.date}${b.time}`.localeCompare(`${a.date}${a.time}`));
   const todayProgram = active.filter((o) => o.date === todayIso).sort(byPriority);
   const arrivedToday = todayProgram.filter((o) => o.arrivedAt && (o.status === "new" || o.status === "confirmed")).length;
   const in7Iso = (() => { const e = new Date(); e.setDate(e.getDate() + 6); return toISODate(e); })(); // dnes + 6 = 7 dní
   const next7 = active.filter((o) => o.date >= todayIso && o.date <= in7Iso).length;
   // filter rozsahu pre zoznam Objednávky (dlaždice v Prehľade naň odkazujú)
-  const [fRange, setFRange] = useState("all"); // all | today | week | arrived
+  const [fRange, setFRange] = useState("all"); // all | future | today | week | arrived
   const showList = (status, range) => { setFStatus(status); setFRange(range); setFText(""); setTab("orders"); };
+  // odkazy z prehľadu: …/pridat otvorí formulár, …/objednavky/<číslo alebo meno> predvyplní hľadanie
+  useEffect(() => {
+    if (nav.slug === "pridat") openAdd({});
+    if (nav.slug === "nove") { setFStatus("new"); setFRange("future"); setFText(""); }
+    if (nav.slug === "neuzavrete") setTimeout(() => document.querySelector('[data-testid="unclosed-past"]')?.scrollIntoView({ block: "center" }), 600);
+    if (nav.tab === "orders" && nav.arg) { setFText(nav.arg); setFStatus("any"); setFRange("all"); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nav.visit]);
 
   const takenMap = useMemo(() => { const m = new Map(); data.occupied.forEach(({ date: d, time: t }) => { if (!m.has(d)) m.set(d, new Set()); m.get(d).add(t); }); return m; }, [data.occupied]);
   const takenSet = (iso) => takenMap.get(iso) || new Set();
@@ -897,19 +970,16 @@ export function AngioAdmin({ data, role, clinic = "angio", SettingsView = AngioS
   const freeInRange = dayFree.filter((c) => c.time >= cFrom && c.time < cTo).map((c) => c.time);
 
   const statusOk = (o) => fStatus === "open" ? (o.status === "new" || o.status === "confirmed")
-    : fStatus === "all" ? o.status !== "rejected" : o.status === fStatus;
-  const filtered = data.orders
-    .filter(statusOk)
-    .filter((o) => fRange === "today" ? o.date === todayIso
-      : fRange === "week" ? (o.date >= todayIso && o.date <= in7Iso)
-      : fRange === "arrived" ? (o.date === todayIso && o.arrivedAt && (o.status === "new" || o.status === "confirmed"))
-      : true)
-    .filter((o) => { const q = fText.trim().toLowerCase(); if (!q) return true; const qd = q.replace(/\s/g, ""); return o.patientName.toLowerCase().includes(q) || o.id.toLowerCase().includes(q) || (o.phone || "").replace(/\s/g, "").includes(qd); })
-    .sort(byPriority);
+    : fStatus === "any" ? true : fStatus === "all" ? o.status !== "rejected" : o.status === fStatus;
+  const rangeOk = (o) => fRange === "today" ? o.date === todayIso
+    : fRange === "week" ? (o.date >= todayIso && o.date <= in7Iso)
+    : fRange === "future" ? o.date >= todayIso
+    : fRange === "arrived" ? (o.date === todayIso && o.arrivedAt && (o.status === "new" || o.status === "confirmed"))
+    : true;
+  const textOk = (o) => matchesQuery(fText, [o.patientName, o.id, o.doctor, o.email, o.exam?.label, o.requestedBy], o.phone);
+  const filtered = data.orders.filter(statusOk).filter(rangeOk).filter(textOk).sort(byPriority);
   // koľko vybavených (vykonané / neprišiel) skrýva filter „Na vybavenie" — pri rovnakom dni a hľadaní
-  const hiddenSettled = fStatus !== "open" ? 0 : data.orders.filter((o) => isSettled(o)
-    && (fRange === "today" ? o.date === todayIso : fRange === "week" ? (o.date >= todayIso && o.date <= in7Iso) : fRange === "arrived" ? false : true)
-    && (() => { const q = fText.trim().toLowerCase(); if (!q) return true; const qd = q.replace(/\s/g, ""); return o.patientName.toLowerCase().includes(q) || o.id.toLowerCase().includes(q) || (o.phone || "").replace(/\s/g, "").includes(qd); })()).length;
+  const hiddenSettled = fStatus !== "open" ? 0 : data.orders.filter((o) => isSettled(o) && rangeOk(o) && textOk(o)).length;
 
   // program dňa na tlač (aj PDF) a export do Excelu — všetci objednaní okrem zrušených, podľa času
   const dayProgram = (iso) => ({
@@ -922,8 +992,8 @@ export function AngioAdmin({ data, role, clinic = "angio", SettingsView = AngioS
         o.requestedBy ? `Objednal: ${o.requestedBy}` : "", o.notifyPatient === false ? "bez SMS / e-mailov" : ""],
     })),
   });
-  const printDay = (iso) => printDayProgram(dayProgram(iso));
-  const exportDay = (iso) => exportDayProgram(dayProgram(iso));
+  const printDay = (iso) => { if (confirmStale(data.loadError, data.loadedAt)) printDayProgram(dayProgram(iso)); };
+  const exportDay = (iso) => { if (confirmStale(data.loadError, data.loadedAt)) exportDayProgram(dayProgram(iso)); };
 
   const cbNew = data.newCallbackCount || 0;
   // lekár vidí cez RLS len vlastných pacientov — kalendár obsadenosti by mu klamal, preto ho nemá
@@ -933,6 +1003,7 @@ export function AngioAdmin({ data, role, clinic = "angio", SettingsView = AngioS
 
   return (
     <div className="space-y-5">
+      <LoadGate ready={loaded.orders} loadError={data.loadError} loadedAt={data.loadedAt} onReload={data.reload}>
       <div className="flex flex-wrap gap-2">
         {tabs.map(([id, label]) => (
           <button key={id} type="button" onClick={() => { setTab(id); if (id === "orders" && tab !== "orders") { setFRange("all"); setFStatus("open"); } }} className={`${btn} ${tab === id ? "bg-brand text-white" : "bg-soft text-ink"}`}>{label}</button>
@@ -950,7 +1021,6 @@ export function AngioAdmin({ data, role, clinic = "angio", SettingsView = AngioS
             onClose={() => setAddOpen(null)} />
         </div>
       )}
-      {data.loadError && <p className="text-sm font-semibold text-danger" role="alert">Dáta sa nepodarilo načítať ({data.loadError}). Zobrazený stav nemusí byť aktuálny.</p>}
       {msg && !msg.startsWith("✓") && <p className="text-sm font-semibold text-danger" role="alert">{msg}</p>}
 
       {tab === "overview" && (
@@ -959,11 +1029,11 @@ export function AngioAdmin({ data, role, clinic = "angio", SettingsView = AngioS
             {[
               { n: todayProgram.length, label: "dnešný program", color: "text-brand", go: () => showList("all", "today"), id: "today" },
               { n: arrivedToday, label: "v čakárni", color: "text-success", go: () => showList("all", "arrived"), id: "arrived" },
-              { n: pending.length, label: "nové (na potvrdenie)", color: "text-warn", go: () => showList("new", "all"), id: "new" },
+              { n: pending.length, label: "nové (na potvrdenie)", color: "text-warn", go: () => showList("new", "future"), id: "new" },
               { n: next7, label: "objednaní — 7 dní", color: "text-brand", go: () => showList("all", "week"), id: "week" },
             ].map((t) => (
               <button key={t.id} type="button" data-testid={`stat-${t.id}`} onClick={t.go} title="Zobraziť zoznam"
-                className="bg-white rounded-lg p-4 text-center hover:bg-soft hover:bg-page active:bg-brand-soft transition">
+                className="bg-white border border-line rounded-lg p-4 text-center hover:border-brand active:bg-brand-soft transition-colors">
                 <div className={`text-2xl font-semibold ${t.color}`}>{t.n}</div>
                 <div className="text-xs text-muted">{t.label}</div>
                 <div className="text-xs text-brand mt-1">zobraziť ›</div>
@@ -987,6 +1057,9 @@ export function AngioAdmin({ data, role, clinic = "angio", SettingsView = AngioS
             {todayProgram.length === 0 ? <p className="text-sm text-muted">Dnes nie sú objednaní žiadni pacienti.</p>
               : <div className="space-y-1.5">{todayProgram.map((o) => <AngioOrderRow key={o.id} order={o} data={data} canManage={canManage} />)}</div>}
           </div>
+          <UnclosedPast canManage={canManage} onStatus={(id, st) => data.setStatus(id, st)}
+            onOpen={(r) => { setFText(r.id); setFStatus("all"); setFRange("all"); setTab("orders"); }}
+            rows={unclosed.map((o) => ({ id: o.id, date: o.date, time: o.time, name: o.patientName, exam: o.exam?.label || "—", doctor: o.doctor }))} />
         </div>
       )}
 
@@ -1159,16 +1232,18 @@ export function AngioAdmin({ data, role, clinic = "angio", SettingsView = AngioS
             <select className={inp + " w-auto"} value={fStatus} onChange={(e) => setFStatus(e.target.value)} data-testid="status-filter">
               <option value="open">Na vybavenie (nové a potvrdené)</option>
               <option value="all">Všetky aktívne (aj vybavené)</option>
+              <option value="any">Všetky vrátane zrušených</option>
               <option value="new">Nové</option><option value="confirmed">Potvrdené</option>
               <option value="done">Vykonané</option><option value="noshow">Neprišiel</option><option value="rejected">Kôš (zrušené)</option>
             </select>
             <select className={inp + " w-auto"} value={fRange} onChange={(e) => setFRange(e.target.value)} data-testid="range-filter">
               <option value="all">Všetky dni</option>
+              <option value="future">Od dneška</option>
               <option value="today">Dnes</option>
               <option value="week">Najbližších 7 dní</option>
               <option value="arrived">V čakárni (dnes)</option>
             </select>
-            <input className={inp + " flex-1 min-w-[10rem]"} placeholder="Hľadať meno / číslo / telefón" value={fText} onChange={(e) => setFText(e.target.value)} />
+            <input className={inp + " flex-1 min-w-[10rem]"} placeholder="Hľadať meno / telefón / e-mail / číslo" aria-label="Hľadať objednávku" value={fText} onChange={(e) => setFText(e.target.value)} />
             <span className="text-xs text-muted">{filtered.length} objednávok</span>
             {filterActive && <button type="button" onClick={() => { setFRange("all"); setFStatus("open"); }} className="text-xs font-semibold text-brand hover:underline" data-testid="filter-reset">zrušiť filter ✕</button>}
           </div>
@@ -1185,7 +1260,10 @@ export function AngioAdmin({ data, role, clinic = "angio", SettingsView = AngioS
       {tab === "callbacks" && clinic === "angio" && <AngioCallbacks data={data} canManage={canManage} />}
       {/* denný program e-mailom sestrám (denny-program-001) — nastavuje len superadmin */}
       {tab === "settings" && isSuper && <DayMailSettings clinic={clinic} />}
-      {tab === "settings" && canManage && <SettingsView data={data} isSuper={isSuper} />}
+      {tab === "settings" && canManage && (loaded.pricelist && loaded.doctors && loaded.notes !== false
+        ? <SettingsView data={data} isSuper={isSuper} />
+        : <p className="text-center text-muted py-10" role="status">Nastavenia sa ešte nenačítali. {data.loadError ? "Skúste stránku obnoviť." : "Chvíľu počkajte…"}</p>)}
+      </LoadGate>
     </div>
   );
 }
@@ -1265,15 +1343,12 @@ function AngioSettings({ data, isSuper }) {
 
   const saveExams = () => { setMsg(""); data.savePricelist(exams.filter((e) => e.label.trim())).then(() => { setMsg("✓ Typy vyšetrení uložené."); setDirty((d) => ({ ...d, exams: false })); }).catch((e) => setMsg(e.message)); };
   const saveDocs = () => { setMsg(""); data.saveDoctors(docs.filter((d) => d.name.trim())).then(() => { setMsg("✓ Lekári uložení."); setDirty((d) => ({ ...d, docs: false })); }).catch((e) => setMsg(e.message)); };
-  const [notes, setNotes] = useState(() => data.notes || "");
-  useEffect(() => { setNotes(data.notes || ""); }, [data.notes]); // Supabase: hodnota príde asynchrónne
-  const [smsVerify, setSmsVerify] = useState(() => !!data.smsVerify);
-  useEffect(() => { setSmsVerify(!!data.smsVerify); }, [data.smsVerify]);
-  const saveSmsVerifyClick = () => { setMsg(""); data.saveSmsVerify(smsVerify).then(() => setMsg(smsVerify ? "✓ Overovanie telefónu zapnuté." : "✓ Overovanie telefónu vypnuté.")).catch((e) => setMsg(e.message)); };
-  const saveNotesClick = () => { setMsg(""); data.saveNotes(notes).then(() => setMsg("✓ Spoločné pokyny uložené.")).catch((e) => setMsg(e.message)); };
-  const [cbSmsTo, setCbSmsTo] = useState(() => data.callbackSmsTo || "");
-  useEffect(() => { setCbSmsTo(data.callbackSmsTo || ""); }, [data.callbackSmsTo]);
-  const saveCbSmsToClick = () => { setMsg(""); data.saveCallbackSmsTo(cbSmsTo).then(() => setMsg("✓ Mobil pre SMS uložený.")).catch((e) => setMsg(e.message)); };
+  const [notes, setNotes, cleanNotes] = useDraft(data.notes || "");
+  const [smsVerify, setSmsVerify, cleanSmsVerify] = useDraft(!!data.smsVerify);
+  const saveSmsVerifyClick = () => { setMsg(""); data.saveSmsVerify(smsVerify).then(() => cleanSmsVerify()).then(() => setMsg(smsVerify ? "✓ Overovanie telefónu zapnuté." : "✓ Overovanie telefónu vypnuté.")).catch((e) => setMsg(e.message)); };
+  const saveNotesClick = () => { setMsg(""); data.saveNotes(notes).then(() => cleanNotes()).then(() => setMsg("✓ Spoločné pokyny uložené.")).catch((e) => setMsg(e.message)); };
+  const [cbSmsTo, setCbSmsTo, cleanCbSmsTo] = useDraft(data.callbackSmsTo || "");
+  const saveCbSmsToClick = () => { setMsg(""); data.saveCallbackSmsTo(cbSmsTo).then(() => cleanCbSmsTo()).then(() => setMsg("✓ Mobil pre SMS uložený.")).catch((e) => setMsg(e.message)); };
 
   return (
     <div className="space-y-5">
@@ -1410,6 +1485,7 @@ function AngioPatientMain() {
           preto je pri väčšine vyšetrení potrebná žiadanka (výmenný lístok) od vášho lekára. Termín si vyberiete sami, potvrdenie príde e-mailom.
         </p>
       </div>
+      <UrgentNote />
       {data.loading ? <div className="bg-white rounded-xl border border-line p-6 text-center text-muted">Načítavam voľné termíny…</div> : loadFailed(data) ? <LoadFailed data={data} /> : <AngioBookingView data={data} landing={null} initialExamId={initialExamId} />}
       <section id="zavolame" className="scroll-mt-16"><CallbackCard onRequest={data.requestCallback} source="angio1" /></section>
       <AngioOrderLookup data={data} initialId={orderLinkId} />
@@ -1418,15 +1494,14 @@ function AngioPatientMain() {
 }
 
 // Správa ambulancie (za prihlásením personálu)
-export function AngioAdminApp({ role = "superadmin", backHref = "#/sprava", doctorName = "" }) {
+export function AngioAdminApp({ role = "superadmin", base = "#/angio1/sprava", doctorName = "" }) {
   const data = useAngioData(true);
   return (
     <div className="space-y-4">
       <div className="bg-brand-soft border border-line text-brand rounded-lg px-4 py-3 text-sm font-semibold flex flex-wrap items-center justify-between gap-2">
         <span>{CLINIC_NAME} — správa objednávok{data.pendingCount > 0 ? ` · nové na potvrdenie: ${data.pendingCount}` : ""}</span>
-        <a href={backHref} className="hover:underline">← Späť do správy USG</a>
       </div>
-      <AngioAdmin data={data} role={role} doctorName={doctorName} />
+      <AngioAdmin data={data} role={role} doctorName={doctorName} base={base} />
     </div>
   );
 }

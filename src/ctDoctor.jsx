@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "./supabaseClient.js";
 import { ensureHumanPass, prewarmHumanPass, resetHumanPass } from "./botguard.js";
 import { MonthCalendar, toISODate, earliestTimeFor, computeOfferedSlots, insuranceOptions, normalizePhone, BirthDateInput, validateBirthNumber } from "./booking.jsx";
+import { phoneProblem } from "./phone.js";
 import { useCtData, CT_ORDERS_KEY, CT_WAITLIST_KEY } from "./podappkyData.js";
 import { inputCls, labelCls, Btn, Card, Callout } from "./ui.jsx";
 import { readZiadankaPdf, parseZiadanka, matchCtExam } from "./ziadanka.js";
@@ -528,7 +529,7 @@ function NewRequest({ data, token, onExpired }) {
       else if (pat.birthDate && birthFromRc(pat.rc) !== pat.birthDate) e.birthDate = "Dátum narodenia nesedí s rodným číslom — skontrolujte ho.";
     }
     if (!pat.birthDate && !e.birthDate) e.birthDate = "Zadajte dátum narodenia (DD.MM.RRRR).";
-    if (pat.phone.replace(/\D/g, "").length < 9) e.phone = "Zadajte telefón pacienta (napr. 0905 123 456).";
+    if (phoneProblem(pat.phone)) e.phone = phoneProblem(pat.phone);
     if (pat.email.trim() && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(pat.email.trim())) e.email = "E-mail nie je platný — opravte ho alebo nechajte prázdny.";
     if (cl.indication.trim().length < 5) e.indication = "Napíšte klinickú otázku / indikáciu.";
     if (cl.contrast === null) e.contrast = "Vyberte, či sa má podať kontrastná látka.";

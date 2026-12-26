@@ -11,6 +11,10 @@ import { saveFile } from "./download.js";
 import { PatientEdit, PatientEditButton } from "./patientEdit.jsx";
 import { DayMailSettings } from "./dayMail.jsx";
 import { DelaySms } from "./delaySms.jsx";
+import { LoadGate, UnclosedPast, confirmStale, plural, useTab, useToday } from "./staffUi.jsx";
+import { matchesQuery } from "./search.js";
+import { normalizePhone, phoneProblem } from "./phone.js";
+import { MAX_FILES, MAX_FILE_MB, addFiles, UrgentNote, useWizardBack, useLeaveWarning, findLostOrder } from "./patientForm.jsx";
 import { BigHero, ServiceTiles, IconProbe, IconStethoscope, IconChat, IconFoot, NEW_LOOK } from "./hero.jsx";
 
 // --- 1. KONFIGURÁCIA ---
@@ -237,18 +241,7 @@ export function BirthDateInput({ value, onChange, className = "", ...rest }) {
   );
 }
 
-export function normalizePhone(input) {
-  const d = (input || "").replace(/\D/g, "");
-  if (d.startsWith("00")) return "+" + d.slice(2);
-  if (d.startsWith("421") || d.startsWith("420")) {
-    // „+421 0949…" (predvoľba aj domáca nula) → bez nuly
-    const rest = d.slice(3);
-    return "+" + d.slice(0, 3) + (rest.length === 10 && rest.startsWith("0") ? rest.slice(1) : rest);
-  }
-  if (d.length === 10 && d.startsWith("0")) return "+421" + d.slice(1);
-  if (d.length === 9 && d.startsWith("9")) return "+421" + d;
-  return (input || "").trim();
-}
+export { normalizePhone } from "./phone.js";
 
 // Ponuka ZAČIATKOV pre pacienta: z voľných súvislých úsekov (rovnaký
 // lekár, žiadna bunka obsadená) sa ponúkajú časy natesno od začiatku
@@ -625,6 +618,7 @@ const MonthCalendar = ({ monthDate, onMonthChange, isAvailable, selected, onSele
   );
 };
 
+const OFFLINE_RETRY = "Spojenie vypadlo a nevieme overiť, či objednávka prešla. Skontrolujte internet a ťuknite znova na odoslanie — ak už objednávka vznikla, druhú nevytvoríme.";
 const emptyForm = {
   hasReferral: "", // "yes" = so žiadankou (doplatok), "no" = samoplatca (plná cena)
   examTypeId: "",
@@ -640,7 +634,7 @@ const emptyForm = {
   time: "",
 };
 
-const PatientView = ({ occupied, openSlots, settings, pricelist, onSubmit, onSendOtp, onVerifyOtp }) => {
+const PatientView = ({ occupied, openSlots, settings, pricelist, onSubmit, onLookup, onSendOtp, onVerifyOtp }) => {
   const [step, setStep] = useState(1);
   const [form, setForm] = useState(emptyForm);
   const [files, setFiles] = useState([]);
@@ -648,19 +642,16 @@ const PatientView = ({ occupied, openSlots, settings, pricelist, onSubmit, onSen
   const [busy, setBusy] = useState(false);
   const [createdOrder, setCreatedOrder] = useState(null);
 
-  const MAX_FILES = 3;
-  const MAX_FILE_MB = 5;
-  const handleFilePick = (e) => {
-    setError("");
+  const [fieldErr, setFieldErr] = useState({}); // chyba priamo pri poli: { id poľa: text }
+  const [slotLost, setSlotLost] = useState(false); // vybraný čas medzitým obsadil niekto iný
+  const [fileMsg, setFileMsg] = useState("");
+  const [preparing, setPreparing] = useState(false); // zmenšuje sa fotka
+  const handleFilePick = async (e) => {
     const picked = Array.from(e.target.files || []);
-    const ok = [];
-    for (const f of picked) {
-      if (!/\.(pdf|jpe?g|png)$/i.test(f.name)) { setError(`Súbor ${f.name}: povolené sú len PDF, JPG a PNG.`); continue; }
-      if (f.size > MAX_FILE_MB * 1024 * 1024) { setError(`Súbor ${f.name} je väčší ako ${MAX_FILE_MB} MB.`); continue; }
-      ok.push(f);
-    }
-    setFiles((prev) => [...prev, ...ok].slice(0, MAX_FILES));
     e.target.value = "";
+    if (picked.length === 0) return;
+    setFileMsg(""); setError(""); setPreparing(true);
+    try { const r = await addFiles(files, picked); setFiles(r.files); setFileMsg(r.message); } finally { setPreparing(false); }
   };
   const removeFile = (index) => setFiles((prev) => prev.filter((_, i) => i !== index));
 
@@ -712,7 +703,7 @@ const PatientView = ({ occupied, openSlots, settings, pricelist, onSubmit, onSen
   const shiftMonth = (delta) => setMonthDate((m) => new Date(m.getFullYear(), m.getMonth() + delta, 1));
 
   const goNext = () => {
-    setError("");
+    setError(""); setSlotLost(false);
     if (step === 1) {
       if (!form.hasReferral) return setError("Vyberte, či máte žiadanku od lekára.");
       if (!examType) return setError("Vyberte typ vyšetrenia.");
@@ -726,7 +717,10 @@ const PatientView = ({ occupied, openSlots, settings, pricelist, onSubmit, onSen
     }
     setStep((s) => s + 1);
   };
-  const goBack = () => { setError(""); setStep((s) => Math.max(1, s - 1)); };
+  const goBack = () => { setError(""); setSlotLost(false); setStep((s) => Math.max(1, s - 1)); };
+  useWizardBack(step, setStep, step === 4);
+  useLeaveWarning(step === 3 && Boolean(form.patientName || form.birthDate || form.phone || form.email || form.reason || files.length));
+  const loseSlot = (m) => { setSlotLost(true); setError(m); setField("time", ""); setStep(2); };
 
   // overenie telefónu SMS kódom (ak je zapnuté v Nastaveniach platby)
   const smsVerify = Boolean(settings?.smsVerify && onSendOtp && onVerifyOtp);
@@ -737,7 +731,8 @@ const PatientView = ({ occupied, openSlots, settings, pricelist, onSubmit, onSen
   const formStarted = useRef(0);
   useEffect(() => { if (step === 3) { if (!formStarted.current) formStarted.current = Date.now(); if (smsVerify) prewarmHumanPass(); } }, [step, smsVerify]);
   const sendOtp = async () => {
-    if (phoneDigits(form.phone).length < 9) { setError("Zadajte platné telefónne číslo (aspoň 9 číslic)."); return; }
+    const bad = phoneProblem(form.phone);
+    if (bad) { setFieldErr({ "usg-phone": bad }); document.getElementById("usg-phone")?.focus(); return; }
     setError(""); setOtp((o) => ({ ...o, busy: true, msg: "" }));
     try {
       guardFor({ hp, startedAt: formStarted.current });
@@ -759,23 +754,28 @@ const PatientView = ({ occupied, openSlots, settings, pricelist, onSubmit, onSen
     e.preventDefault();
     setError("");
     const chosenSlot = freeSlotsFor(form.date).find((slot) => slot.time === form.time);
-    if (!chosenSlot) {
-      setStep(2);
-      setField("time", "");
-      return setError("Vybraný termín už nie je dostupný. Vyberte iný.");
-    }
-    if (form.phone.replace(/\D/g, "").length < 9) {
-      return setError("Zadajte platné telefónne číslo (aspoň 9 číslic).");
-    }
-    if (!form.birthDate) {
-      return setError("Zadajte dátum narodenia v tvare DD.MM.RRRR.");
-    }
+    const badPhone = phoneProblem(form.phone);
+    const stop = (text, fieldId) => { setFieldErr({ [fieldId]: text }); document.getElementById(fieldId)?.focus(); };
+    setFieldErr({});
+    if (!form.birthDate) return stop("Zadajte dátum narodenia v tvare DD.MM.RRRR.", "usg-birth");
+    if (badPhone) return stop(badPhone, "usg-phone");
     if (smsVerify && !phoneVerified) {
       return setError("Overte prosím telefónne číslo SMS kódom (tlačidlo pod telefónom).");
     }
+    if (preparing) return setError("Fotka sa ešte pripravuje — chvíľu počkajte a skúste to znova.");
     if (isReferral && files.length === 0) {
       return setError("Pri objednávke so žiadankou priložte žiadanku (výmenný lístok) — na mobile ju môžete odfotiť.");
     }
+    // minulý pokus skončil výpadkom: ak objednávka predsa vznikla, druhú už nevytvárame
+    if (pendingRef.current) {
+      setBusy(true);
+      const lost = await findLostOrder(onLookup, pendingRef.current);
+      setBusy(false);
+      if (lost === undefined) return setError(OFFLINE_RETRY);
+      if (lost) return showRecovered();
+      pendingRef.current = null;
+    }
+    if (!chosenSlot) return loseSlot("Vybraný termín medzitým obsadil niekto iný. Vyberte si, prosím, iný čas — vyplnené údaje ostali uložené.");
     // číslo objednávky platí pre jeden pokus o odoslanie; po chybe sa vygeneruje nové (v catch),
     // inak by opakované nahratie príloh pod tým istým číslom úložisko odmietlo („already exists")
     if (!orderIdRef.current) orderIdRef.current = newOrderId();
@@ -816,9 +816,17 @@ const PatientView = ({ occupied, openSlots, settings, pricelist, onSubmit, onSen
       setFiles([]);
     } catch (err) {
       const m = err?.message || "Objednávku sa nepodarilo odoslať. Skúste to znova.";
-      setError(m);
       orderIdRef.current = ""; // ďalší pokus pod novým číslom (prílohy z tohto pokusu zmaže nočné upratovanie)
-      if (err?.code === "SLOT_TAKEN" || /obsaden/i.test(m)) { setStep(2); setField("time", ""); }
+      if (err?.tech) {
+        // spojenie vypadlo po odoslaní — objednávka mohla vzniknúť; overíme to skôr, než dovolíme ďalší pokus
+        pendingRef.current = { id: order.id, phone: order.patient.phone, order };
+        const lost = await findLostOrder(onLookup, pendingRef.current);
+        if (lost) return showRecovered();
+        if (lost === null) { pendingRef.current = null; setError(m); } else setError(OFFLINE_RETRY);
+        return;
+      }
+      setError(m);
+      if (err?.code === "SLOT_TAKEN" || /obsaden/i.test(m)) loseSlot(`${m} Vyplnené údaje ostali uložené.`);
       else if (/overen/i.test(m)) setOtp({ stage: "idle", phone: "", code: "", msg: "", busy: false, demoCode: "" }); // overenie vypršalo → nový kód
     } finally {
       setBusy(false);
@@ -826,7 +834,15 @@ const PatientView = ({ occupied, openSlots, settings, pricelist, onSubmit, onSen
   };
 
   const orderIdRef = useRef("");
+  const pendingRef = useRef(null); // pokus, pri ktorom sa nevrátila odpoveď servera
+  // objednávka vznikla, len sa stratila odpoveď: variabilný symbol pridelil server a pozná ho len e-mail
+  const showRecovered = () => {
+    const o = pendingRef.current.order;
+    pendingRef.current = null;
+    setCreatedOrder({ ...o, variableSymbol: "", recovered: true }); setError(""); setFiles([]); setStep(4);
+  };
   const resetWizard = () => {
+    pendingRef.current = null; setSlotLost(false); setFileMsg("");
     setCreatedOrder(null); setForm(emptyForm); setStep(1); setError(""); setFiles([]);
     setOtp({ stage: "idle", phone: "", code: "", token: "", msg: "", busy: false, demoCode: "" });
     orderIdRef.current = "";
@@ -845,10 +861,14 @@ const PatientView = ({ occupied, openSlots, settings, pricelist, onSubmit, onSen
 
   const inputCls = sharedInputCls;
   const labelCls = "block text-sm font-semibold text-ink mb-1";
+  // menej ako 48 h do termínu: storno podmienky platia hneď, pacient to musí vedieť pred odoslaním
+  const shortNotice = Boolean(form.date && form.time) && new Date(`${form.date}T${form.time}:00`) - Date.now() < 48 * 3600 * 1000;
 
   return (
     <div id="objednanie" tabIndex={-1} className="bg-white rounded-xl border border-line p-5 md:p-8 text-ink scroll-mt-4 outline-none">
       <StepIndicator current={step} />
+      {step === 1 && <UrgentNote className="mb-5" />}
+      {error && slotLost && <div role="alert" data-testid="slot-lost" className="bg-danger-soft border border-danger/40 text-danger p-3 rounded-lg font-semibold mb-4">{error}</div>}
 
       {/* KROK 1 — VYŠETRENIE */}
       {step === 1 && (
@@ -987,23 +1007,25 @@ const PatientView = ({ occupied, openSlots, settings, pricelist, onSubmit, onSen
           </div>
           <div className="grid md:grid-cols-2 gap-3">
             <div>
-              <label className={labelCls}>Meno a priezvisko *</label>
-              <input required autoComplete="name" value={form.patientName} onChange={(e) => setField("patientName", e.target.value)} className={inputCls} placeholder="Ján Novák" />
+              <label className={labelCls} htmlFor="usg-name">Meno a priezvisko *</label>
+              <input id="usg-name" required autoComplete="name" value={form.patientName} onChange={(e) => setField("patientName", e.target.value)} className={inputCls} placeholder="Ján Novák" />
             </div>
             <div>
-              <label className={labelCls}>Dátum narodenia *</label>
-              <BirthDateInput required value={form.birthDate} onChange={(v) => setField("birthDate", v)} className={inputCls} />
+              <label className={labelCls} htmlFor="usg-birth">Dátum narodenia *</label>
+              <BirthDateInput id="usg-birth" required value={form.birthDate} onChange={(v) => { setField("birthDate", v); setFieldErr({}); }} className={inputCls} />
+              {fieldErr["usg-birth"] && <p className="text-sm text-danger font-semibold mt-1" role="alert">{fieldErr["usg-birth"]}</p>}
               <p className="text-xs text-muted mt-1">Rodné číslo od vás nepýtame — doplní sa až pri vyšetrení alebo zo žiadanky.</p>
             </div>
             <div>
-              <label className={labelCls}>Zdravotná poisťovňa</label>
-              <select value={form.insurance} onChange={(e) => setField("insurance", e.target.value)} className={inputCls}>
+              <label className={labelCls} htmlFor="usg-insurance">Zdravotná poisťovňa</label>
+              <select id="usg-insurance" value={form.insurance} onChange={(e) => setField("insurance", e.target.value)} className={inputCls}>
                 {insuranceOptions.map((o) => (<option key={o.id} value={o.id}>{o.label}</option>))}
               </select>
             </div>
             <div>
-              <label className={labelCls}>Telefón *</label>
-              <input required type="tel" inputMode="tel" autoComplete="tel" value={form.phone} onChange={(e) => setField("phone", e.target.value)} className={inputCls} placeholder="+421 900 000 000" />
+              <label className={labelCls} htmlFor="usg-phone">Telefón *</label>
+              <input id="usg-phone" required type="tel" inputMode="tel" autoComplete="tel" value={form.phone} onChange={(e) => { setField("phone", e.target.value); setFieldErr({}); }} className={inputCls} placeholder="0949 123 456" />
+              {fieldErr["usg-phone"] && <p className="text-sm text-danger font-semibold mt-1" role="alert" data-testid="phone-err">{fieldErr["usg-phone"]}</p>}
               {smsVerify && (
                 <div data-testid="otp-box" className="mt-2 text-sm">
                   {phoneVerified ? (
@@ -1012,12 +1034,12 @@ const PatientView = ({ occupied, openSlots, settings, pricelist, onSubmit, onSen
                     <div className="space-y-2">
                       <p className="text-muted">Kód sme poslali SMS na <b>{otp.phone}</b>. Platí 10 minút.{otp.demoCode ? ` (demo: kód ${otp.demoCode})` : ""}</p>
                       <div className="flex gap-2">
-                        <input className={inputCls} inputMode="numeric" maxLength={6} placeholder="6-miestny kód" value={otp.code}
+                        <input className={inputCls} inputMode="numeric" autoComplete="one-time-code" aria-label="Kód zo SMS" maxLength={6} placeholder="6-miestny kód" value={otp.code}
                           onChange={(ev) => setOtp((o) => ({ ...o, code: ev.target.value.replace(/\D/g, "").slice(0, 6), msg: "" }))} />
                         <button type="button" onClick={verifyOtp} disabled={otp.busy || otp.code.length !== 6}
                           className="bg-brand disabled:opacity-50 text-white text-sm font-semibold px-4 py-2 rounded-lg shrink-0">Overiť kód</button>
                       </div>
-                      <button type="button" onClick={sendOtp} disabled={otp.busy} className="text-xs text-brand hover:underline">Poslať kód znova</button>
+                      <button type="button" onClick={sendOtp} disabled={otp.busy} className="text-sm text-brand hover:underline py-2">Poslať kód znova</button>
                     </div>
                   ) : (
                     <button type="button" onClick={sendOtp} disabled={otp.busy}
@@ -1025,24 +1047,25 @@ const PatientView = ({ occupied, openSlots, settings, pricelist, onSubmit, onSen
                       {otp.busy ? "Posielam…" : "Poslať overovací SMS kód"}
                     </button>
                   )}
-                  {otp.msg && <p className="text-xs text-danger mt-1">{otp.msg}</p>}
+                  {otp.msg && <p className="text-sm text-danger mt-1" role="alert">{otp.msg}</p>}
                 </div>
               )}
             </div>
             <div className="md:col-span-2">
-              <label className={labelCls}>E-mail *</label>
-              <input type="email" required autoComplete="email" value={form.email} onChange={(e) => setField("email", e.target.value)} className={inputCls} placeholder="jan.novak@…" />
+              <label className={labelCls} htmlFor="usg-email">E-mail *</label>
+              <input id="usg-email" type="email" required autoComplete="email" value={form.email} onChange={(e) => setField("email", e.target.value)} className={inputCls} placeholder="jan.novak@…" />
             </div>
             <div className="md:col-span-2">
-              <label className={labelCls}>Dôvod vyšetrenia / ťažkosti *</label>
-              <textarea required rows={3} value={form.reason} onChange={(e) => setField("reason", e.target.value)} className={inputCls} placeholder="Popíšte svoje ťažkosti alebo dôvod, pre ktorý žiadate vyšetrenie…" />
+              <label className={labelCls} htmlFor="usg-reason">Dôvod vyšetrenia / ťažkosti *</label>
+              <textarea id="usg-reason" required rows={3} value={form.reason} onChange={(e) => setField("reason", e.target.value)} className={inputCls} placeholder="Popíšte svoje ťažkosti alebo dôvod, pre ktorý žiadate vyšetrenie…" />
             </div>
           </div>
           <div className={isReferral && files.length === 0 ? "border border-warn/30 bg-warn-soft rounded-lg p-3" : ""}>
-            <label className={labelCls}>
+            <label className={labelCls} htmlFor="usg-files">
               {isReferral ? "Žiadanka (výmenný lístok) — odfoťte alebo nahrajte *" : "Prílohy — žiadanka, lekárske správy (voliteľné)"}
             </label>
             <input
+              id="usg-files"
               type="file"
               accept=".pdf,.jpg,.jpeg,.png"
               multiple
@@ -1051,15 +1074,17 @@ const PatientView = ({ occupied, openSlots, settings, pricelist, onSubmit, onSen
             />
             <p className="text-xs text-muted mt-1">
               {isReferral
-                ? `Pri objednávke so žiadankou je príloha povinná — na mobile ju môžete rovno odfotiť. Najviac ${MAX_FILES} súbory, každý do ${MAX_FILE_MB} MB (PDF, JPG, PNG).`
-                : `Najviac ${MAX_FILES} súbory, každý do ${MAX_FILE_MB} MB (PDF, JPG, PNG). Prílohy vidí len personál pracoviska.`}
+                ? `Pri objednávke so žiadankou je príloha povinná — na mobile ju môžete rovno odfotiť. Najviac ${MAX_FILES} súbory; veľkú fotku zmenšíme za vás, PDF do ${MAX_FILE_MB} MB.`
+                : `Najviac ${MAX_FILES} súbory; veľkú fotku zmenšíme za vás, PDF do ${MAX_FILE_MB} MB. Prílohy vidí len personál pracoviska.`}
             </p>
+            {preparing && <p className="text-sm text-muted mt-1" role="status">Pripravujem fotku…</p>}
+            {fileMsg && <p className="text-sm text-danger font-semibold mt-1" role="alert" data-testid="file-msg">{fileMsg}</p>}
             {files.length > 0 && (
               <ul className="mt-2 space-y-1">
                 {files.map((f, i) => (
                   <li key={`${f.name}-${i}`} className="flex items-center justify-between text-sm bg-soft border border-line rounded-lg px-3 py-1.5">
                     <span className="truncate">📎 {f.name} <span className="text-muted text-xs">({Math.max(1, Math.round(f.size / 1024))} kB)</span></span>
-                    <button type="button" aria-label="Odstrániť prílohu" onClick={() => removeFile(i)} className="text-danger hover:text-danger font-semibold ml-2">✕</button>
+                    <button type="button" aria-label="Odstrániť prílohu" onClick={() => removeFile(i)} className="text-danger hover:bg-danger-soft rounded-lg font-semibold ml-2 w-10 h-10 shrink-0">✕</button>
                   </li>
                 ))}
               </ul>
@@ -1070,19 +1095,25 @@ const PatientView = ({ occupied, openSlots, settings, pricelist, onSubmit, onSen
               <p className="text-success font-semibold text-sm">Údaje zo žiadanky:</p>
               <div className="grid md:grid-cols-2 gap-3">
                 <div>
-                  <label className={labelCls}>Odporúčajúci lekár *</label>
-                  <input required value={form.referrerName} onChange={(e) => setField("referrerName", e.target.value)} className={inputCls} placeholder="MUDr. …" />
+                  <label className={labelCls} htmlFor="usg-referrer">Odporúčajúci lekár *</label>
+                  <input id="usg-referrer" required value={form.referrerName} onChange={(e) => setField("referrerName", e.target.value)} className={inputCls} placeholder="MUDr. …" />
                 </div>
                 <div>
-                  <label className={labelCls}>Ambulancia / pracovisko</label>
-                  <input value={form.referrerFacility} onChange={(e) => setField("referrerFacility", e.target.value)} className={inputCls} placeholder="Ambulancia všeobecného lekára, …" />
+                  <label className={labelCls} htmlFor="usg-facility">Ambulancia / pracovisko</label>
+                  <input id="usg-facility" value={form.referrerFacility} onChange={(e) => setField("referrerFacility", e.target.value)} className={inputCls} placeholder="Ambulancia všeobecného lekára, …" />
                 </div>
               </div>
               <p className="text-xs text-muted">Originál žiadanky si prineste so sebou na vyšetrenie.</p>
             </div>
           )}
-          <label className="flex items-start gap-2 text-xs text-muted cursor-pointer">
-            <input type="checkbox" required className="mt-0.5 w-4 h-4 accent-brand" />
+          {shortNotice && (
+            <p className="text-sm text-warn bg-warn-soft border border-warn/30 p-3 rounded-lg" data-testid="short-notice">
+              <strong>Termín je o menej ako 48 hodín.</strong> Online sa už nebude dať zrušiť ani zmeniť a pri zrušení alebo ak neprídete, sa zaplatená suma nevracia
+              (<a href="#/podmienky" target="_blank" rel="noreferrer" className="font-semibold underline">podmienky</a>). Zaplaťte, prosím, hneď po odoslaní.
+            </p>
+          )}
+          <label className="flex items-start gap-3 text-sm text-muted cursor-pointer">
+            <input type="checkbox" required className="mt-0.5 w-5 h-5 shrink-0 accent-brand" />
             <span>
               Oboznámil/a som sa s{" "}
               <a href="#/podmienky" target="_blank" rel="noreferrer" className="text-brand font-semibold hover:underline">Podmienkami online objednávania</a>
@@ -1115,7 +1146,12 @@ const PatientView = ({ occupied, openSlots, settings, pricelist, onSubmit, onSen
               {createdOrder.hasReferral ? "Platba doplatku (so žiadankou)" : "Platba za vyšetrenie (samoplatca)"}
             </h3>
             <p className="text-3xl font-semibold text-brand">{formatPrice(createdOrder.price)}</p>
-            {paymentReady(settings) ? (
+            {createdOrder.recovered ? (
+              <div className="bg-warn-soft border border-warn/30 rounded-lg p-3 text-left text-sm text-ink" data-testid="payment-by-mail">
+                Spojenie na chvíľu vypadlo, ale <strong>objednávku sme prijali — neodosielajte ju znova</strong>. Údaje na platbu (IBAN, sumu a variabilný symbol)
+                nájdete v e-maile, ktorý sme vám poslali na <strong>{createdOrder.patient.email}</strong>.
+              </div>
+            ) : paymentReady(settings) ? (
               <>
                 <p className="text-sm text-muted">Naskenujte QR kód v aplikácii vašej banky (PAY by square):</p>
                 <PaymentQr order={createdOrder} settings={settings} />
@@ -1140,7 +1176,7 @@ const PatientView = ({ occupied, openSlots, settings, pricelist, onSubmit, onSen
               </p>
             )}
             <p className="text-sm text-warn bg-warn-soft border border-warn/30 p-3 rounded-lg">
-              Termín je rezervovaný a bude <strong>potvrdený po prijatí platby</strong>. Ak platba nepríde do 3 pracovných dní (najneskôr 24 hodín pred termínom), rezervácia môže byť zrušená.
+              Termín je rezervovaný a bude <strong>potvrdený po prijatí platby</strong>. Platobné údaje máte aj v e-maile. Ak platba nepríde do 3 pracovných dní (najneskôr 24 hodín pred termínom), rezervácia môže byť zrušená.
             </p>
           </div>
 
@@ -1179,7 +1215,7 @@ const PatientView = ({ occupied, openSlots, settings, pricelist, onSubmit, onSen
         </div>
       )}
 
-      {error && <div role="alert" className="bg-danger-soft border border-danger/40 text-danger p-3 rounded-lg font-semibold mt-4">{error}</div>}
+      {error && !slotLost && <div role="alert" className="bg-danger-soft border border-danger/40 text-danger p-3 rounded-lg font-semibold mt-4">{error}</div>}
 
       {/* NAVIGÁCIA */}
       {step < 4 && (
@@ -1250,6 +1286,23 @@ const cancelReasons = [
   "Duplicitná objednávka",
   "Testovacia objednávka",
 ];
+
+// Riadok dnešného programu / čakárne. Meno má na telefóne vždy vlastný riadok
+// (predtým sa pri 390 px skrátilo na pár písmen), štítky a tlačidlá sa zalomia pod neho.
+const TodayRow = ({ order: o, onOpen, tone = "bg-page", muted = false, children }) => (
+  <div data-testid="today-row" className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 border border-line border-l-4 ${orderTone(o).accent} rounded-lg px-3 sm:px-4 py-2 ${tone}`}>
+    <span className={`font-mono font-semibold text-lg w-14 shrink-0 ${muted ? "text-muted" : "text-brand"}`}>{o.time}</span>
+    <button type="button" onClick={() => onOpen(o)} title="Otvoriť objednávku" className="flex-1 min-w-0 basis-48 text-left group">
+      <span className="block font-semibold break-words group-hover:underline">{o.patient.name}</span>
+      <span className="block text-xs text-muted truncate">{[formatBirth(o.patient), o.exam.label, o.doctor].filter(Boolean).join(" · ")}</span>
+    </button>
+    <span className="flex flex-wrap items-center gap-1.5">{children}</span>
+  </div>
+);
+const ReferralFiles = ({ order, onOpen }) => (Array.isArray(order.attachments) ? order.attachments : []).map((a, i) => (
+  <button key={i} type="button" onClick={() => onOpen(a)} title={a.name} className="bg-brand-soft hover:bg-line text-brand text-xs font-semibold px-2 py-1 rounded-lg transition-colors">📎 žiadanka</button>
+));
+const StatusBadge = ({ order }) => <span className={`${usgStatuses[order.status].badge} text-xs font-semibold px-2 py-1 rounded-lg shrink-0`}>{usgStatuses[order.status].label}</span>;
 
 const UsgOrderCard = ({ order, onSetStatus, onSetPaid, onReschedule, freeSlotsFor, onOpenAttachment, doctors = [], onChangeDoctor, onUpdatePatient }) => {
   const status = usgStatuses[order.status];
@@ -1359,7 +1412,7 @@ const UsgOrderCard = ({ order, onSetStatus, onSetPaid, onReschedule, freeSlotsFo
         </div>
       )}
       <div className="flex flex-wrap gap-2 pt-1">
-        {!order.paid && order.price > 0 && canAct && !paidOpen && (
+        {!order.paid && order.price > 0 && canAct && !paidOpen && onSetPaid && (
           <button onClick={() => setPaidOpen(true)} className="bg-success hover:bg-success/90 text-white text-sm font-semibold px-3 py-2 rounded-lg transition-colors" data-testid="paid-open">
             💰 Platba prijatá
           </button>
@@ -1374,6 +1427,10 @@ const UsgOrderCard = ({ order, onSetStatus, onSetPaid, onReschedule, freeSlotsFo
             <button onClick={() => onSetStatus(order.id, "done")} className="bg-brand hover:bg-brand-dark text-white text-sm font-semibold px-3 py-2 rounded-lg transition-colors">Vykonané</button>
             <button onClick={() => onSetStatus(order.id, "noshow")} className="bg-muted hover:bg-muted text-white text-sm font-semibold px-3 py-2 rounded-lg transition-colors">Neprišiel</button>
           </>
+        )}
+        {(order.status === "done" || order.status === "noshow") && (
+          <button onClick={() => { if (window.confirm("Vrátiť objednávku medzi aktívne? Pacientovi môže prísť znova správa o potvrdení termínu.")) onSetStatus(order.id, "confirmed"); }} title="Keď ste objednávku uzavreli omylom" data-testid="undo-settled"
+            className="bg-soft hover:bg-line text-ink text-sm font-semibold px-3 py-2 rounded-lg transition-colors">Vrátiť medzi aktívne</button>
         )}
         {canAct && onReschedule && (
           <button onClick={() => { setResched(!resched); setReschedDate(order.date); }} className="bg-brand hover:bg-brand-dark text-white text-sm font-semibold px-3 py-2 rounded-lg transition-colors">
@@ -1395,7 +1452,11 @@ const UsgOrderCard = ({ order, onSetStatus, onSetPaid, onReschedule, freeSlotsFo
         )}
         {order.status === "rejected" && (
           <button
-            onClick={() => onSetStatus(order.id, "new", "Obnovené z koša")}
+            onClick={() => {
+              // po zrušení zaplatenej objednávky sa vystavil dobropis — obnovenie ho nezruší
+              if (order.paid && order.price > 0 && !window.confirm(`Objednávka bola zaplatená (${formatPrice(order.price)}) a pri zrušení sa na ňu vystavil dobropis.\n\nPo obnovení ostane označená ako zaplatená, ale dobropis platí ďalej — platbu a doklady treba doriešiť ručne.\n\nObnoviť objednávku?`)) return;
+              onSetStatus(order.id, "new", "Obnovené z koša");
+            }}
             className="bg-brand hover:bg-brand-dark text-white text-sm font-semibold px-3 py-2 rounded-lg transition-colors"
           >
             Obnoviť z koša
@@ -1481,7 +1542,10 @@ const UsgOrderCard = ({ order, onSetStatus, onSetPaid, onReschedule, freeSlotsFo
                 {reschedSlots.map((slot) => (
                   <button
                     key={slot.time}
-                    onClick={() => { onReschedule(order.id, reschedDate, slot.time); setResched(false); }}
+                    onClick={() => {
+                      if (!window.confirm(`Presunúť: ${order.patient.name}\n${formatDateHuman(order.date)} o ${order.time} → ${formatDateHuman(reschedDate)} o ${slot.time}${order.notifyPatient === false ? "\n\nPacient má vypnuté správy — nový termín mu oznámte." : "\n\nPacient dostane správu o novom termíne."}`)) return;
+                      onReschedule(order.id, reschedDate, slot.time); setResched(false);
+                    }}
                     className="bg-brand hover:bg-brand-dark text-white text-xs font-semibold px-3 py-2 rounded-lg transition-colors"
                   >
                     {slot.time}{slot.doctor ? ` · ${slot.doctor}` : ""}
@@ -1529,7 +1593,15 @@ const PricelistEditor = ({ pricelist, onSave }) => {
   };
 
   const handleSave = async () => {
-    const cleaned = rows
+    setSaveError(""); setSaved(false);
+    // riadok bez názvu a cien je nový, nepoužitý; všetko ostatné musí byť úplné — predtým
+    // vymazaná cena vyšetrenie potichu vyradila z ponuky (audit vlna 11)
+    const used = rows.filter((r) => r.label.trim() || String(r.priceSelf).trim() || pricelist.some((p) => p.id === r.id));
+    const bad = used.find((r) => !r.label.trim() || parsePrice(r.priceSelf) == null || (r.priceReferral.trim() !== "" && parsePrice(r.priceReferral) == null));
+    if (bad) { setSaveError(`Cenník nie je uložený: ${bad.label.trim() ? `„${bad.label.trim()}“ nemá platnú cenu` : "jedno vyšetrenie nemá názov"}. Doplňte ju, alebo riadok odstráňte krížikom.`.replace("Doplňte ju", bad.label.trim() ? "Doplňte ju" : "Doplňte ho")); return; }
+    const gone = pricelist.filter((p) => !used.some((r) => r.id === p.id));
+    if (gone.length > 0 && !window.confirm(`Z ponuky pre pacientov zmizne:\n\n${gone.map((g) => `• ${g.label}`).join("\n")}\n\nUložiť cenník?`)) return;
+    const cleaned = used
       .map((r) => ({
         id: r.id,
         label: r.label.trim(),
@@ -1537,9 +1609,7 @@ const PricelistEditor = ({ pricelist, onSave }) => {
         priceReferral: r.priceReferral.trim() === "" ? null : parsePrice(r.priceReferral),
         instructions: (r.instructions || "").trim(),
         durationSlots: Math.max(2, Number(r.durationSlots) || 2),
-      }))
-      .filter((r) => r.label && r.priceSelf != null);
-    setSaveError("");
+      }));
     try {
       await onSave(cleaned);
       setRows(toDrafts(cleaned));
@@ -1638,12 +1708,16 @@ const PricelistEditor = ({ pricelist, onSave }) => {
   );
 };
 
-const StatTile = ({ label, value, accent }) => (
-  <div className="bg-page border border-line rounded-lg p-3 text-center">
-    <p className={`text-2xl font-semibold ${accent || "text-white"}`}>{value}</p>
-    <p className="text-xs text-muted">{label}</p>
-  </div>
-);
+const StatTile = ({ label, value, accent, onClick, id }) => {
+  const body = (<>
+    <span className={`block text-2xl font-semibold ${accent || "text-ink"}`}>{value}</span>
+    <span className="block text-xs text-muted">{label}{onClick ? " ›" : ""}</span>
+  </>);
+  const cls = "bg-page border border-line rounded-lg p-3 text-center";
+  return onClick
+    ? <button type="button" onClick={onClick} data-testid={id ? `stat-${id}` : undefined} className={`${cls} hover:border-brand transition-colors`}>{body}</button>
+    : <div className={cls} data-testid={id ? `stat-${id}` : undefined}>{body}</div>;
+};
 
 
 // Správa používateľov a rolí — len pre superadmina. Kontá sa
@@ -2139,9 +2213,15 @@ const InvoicesTab = ({ onList, onIssueMissing }) => {
   );
 };
 
-const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onCloseSlot, onCloseSlots, onCloseDay, onSetStatus, onSetPaid, onReschedule, onChangeDoctor, onUpdatePatient, onSaveSettings, onSavePricelist, onSavePricelistOrder, onGetMonthlyStats, onListStaff, onSetStaffRole, onRemoveStaffRole, onCheckPayments, onListInvoices, onIssueMissingInvoices, isSupabase = false, onOpenAttachment, role = "superadmin", doctorName = "", onAddStaffOrder }) => {
-  const todayIso = toISODate(new Date());
-  const [tab, setTab] = useState("overview");
+// záložky v adrese: #/usg/kalendar …
+const USG_TABS = { cakaren: "cakaren", kalendar: "calendar", objednavky: "orders", statistika: "stats", faktury: "invoices", cennik: "order", nastavenia: "settings", pouzivatelia: "users" };
+
+const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onCloseSlot, onCloseSlots, onCloseDay, onSetStatus, onSetPaid, onReschedule, onChangeDoctor, onUpdatePatient, onSaveSettings, onSavePricelist, onSavePricelistOrder, onGetMonthlyStats, onListStaff, onSetStaffRole, onRemoveStaffRole, onCheckPayments, onListInvoices, onIssueMissingInvoices, isSupabase = false, onOpenAttachment, role = "superadmin", doctorName = "", onAddStaffOrder,
+  base = "", loaded = { settings: true, pricelist: true, orders: true }, loadError = "", loadedAt = 0, onReload }) => {
+  // po polnoci sa „dnes“ posunie samo — aj vybraný deň v kalendári, ak bol dnešný
+  const todayIso = useToday((prev, now) => { setSelectedDate((d) => (d === prev ? now : d)); setWeekStart((d) => (d === prev ? now : d)); setWinFrom((d) => (d === prev ? now : d)); setWinTo((d) => (d === prev ? now : d)); });
+  const nav = useTab(base, USG_TABS);
+  const { tab, setTab } = nav;
   // ručné pridanie pacienta (rucne-001) — všetky roly vrátane lekára; null = formulár zatvorený
   const [addOpen, setAddOpen] = useState(null);
   const addRef = useRef(null);
@@ -2173,6 +2253,13 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
   const [fDate, setFDate] = useState("");
   const [sortMode, setSortMode] = useState("termin_asc");
   const payState = paymentStatus(settings); // IBAN je len na čítanie (audit vlna 8)
+  // odkazy z prehľadu: #/usg/pridat otvorí formulár, #/usg/objednavky/<číslo alebo meno> predvyplní hľadanie
+  useEffect(() => {
+    if (nav.slug === "pridat") openAdd({});
+    if (nav.slug === "neuzavrete") setTimeout(() => document.querySelector('[data-testid="unclosed-past"]')?.scrollIntoView({ block: "center" }), 600);
+    if (nav.tab === "orders" && nav.arg) { setFText(nav.arg); setFStatus("all"); setFPaid("all"); setFDate(""); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nav.visit]);
   const [smsVerifyDraft, setSmsVerifyDraft] = useState(Boolean(settings.smsVerify));
   useEffect(() => { setSmsVerifyDraft(Boolean(settings.smsVerify)); }, [settings.smsVerify]);
   const [referralFromDraft, setReferralFromDraft] = useState(settings.referralFrom || "");
@@ -2222,8 +2309,12 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
   const doSetPaid = (...args) => run(() => onSetPaid(...args), "Platba zaznamenaná.");
   const doReschedule = (...args) => run(() => onReschedule(...args), "Termín presunutý.");
   const doChangeDoctor = (...args) => run(() => onChangeDoctor(...args), "Lekár zmenený — pacient dostane notifikáciu.");
-  const doCloseSlot = (...args) => run(() => onCloseSlot(...args), "Termín zatvorený.");
-  const doCloseDay = (...args) => run(() => onCloseDay(...args), "Voľné termíny dňa zatvorené.");
+  const doCloseDay = (iso) => {
+    const free = freeSlotsFor(iso).length;
+    if (free === 0) { showToast("V tento deň nie sú voľné termíny na zatvorenie.", "err"); return; }
+    if (!window.confirm(`Zavrieť všetky voľné termíny dňa ${formatDateHuman(iso)} (${free * BASE_SLOT_MIN} min)?\n\nObjednaní pacienti ostávajú.`)) return;
+    run(() => onCloseDay(iso), "Voľné termíny dňa zatvorené.");
+  };
   const doOpenAttachment = (...args) => run(() => onOpenAttachment(...args));
 
   const doctors = normalizeDoctors(settings.doctors);
@@ -2258,7 +2349,7 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
   };
 
   const pending = orders
-    .filter((o) => o.status === "new")
+    .filter((o) => o.status === "new" && o.date >= todayIso) // minulé sú v „Neuzavreté z minulých dní“
     .sort((a, b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`));
   // rozdelenie žiadostí: zaplatené (pripravené na potvrdenie) vs. čakajúce na platbu
   const pendingPaid = pending.filter((o) => o.paid || !(o.price > 0));
@@ -2273,9 +2364,14 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
   const waitingRoom = todayProgram.filter((o) => o.arrivedAt)
     .sort((a, b) => (a.arrivedAt || "").localeCompare(b.arrivedAt || ""));
   const expectedToday = todayProgram.filter((o) => !o.arrivedAt);
+  // dnes už uzavreté (Vykonané / Neprišiel) — aby sa omyl dal hneď vrátiť
+  const settledToday = orders.filter((o) => o.date === todayIso && (o.status === "done" || o.status === "noshow")).sort((a, b) => a.time.localeCompare(b.time));
+  // minulé termíny, ktoré nikto neuzavrel
+  const unclosed = orders.filter((o) => o.date < todayIso && (o.status === "confirmed" || o.status === "new"))
+    .sort((a, b) => `${b.date}${b.time}`.localeCompare(`${a.date}${a.time}`));
 
   const next7 = (() => {
-    const end = new Date(); end.setDate(end.getDate() + 7);
+    const end = new Date(); end.setDate(end.getDate() + 6); // dnes + 6 = 7 dní
     const endIso = toISODate(end);
     return orders.filter((o) => isSlotOccupying(o) && o.date >= todayIso && o.date <= endIso).length;
   })();
@@ -2287,16 +2383,14 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
   const textDateFiltered = orders
     .filter((o) => !fDate || o.date === fDate)
     .filter((o) => {
-      const q = fText.trim().toLowerCase();
-      if (!q) return true;
-      return o.patient.name.toLowerCase().includes(q) || o.id.toLowerCase().includes(q) || o.patient.phone.replace(/\s/g, "").includes(q.replace(/\s/g, "")) || (o.doctor || "").toLowerCase().includes(q);
+      return matchesQuery(fText, [o.patient.name, o.id, o.doctor, o.variableSymbol, o.patient.email, o.exam.label], o.patient.phone);
     });
   const statusCounts = textDateFiltered.reduce((acc, o) => { acc[o.status] = (acc[o.status] || 0) + 1; return acc; }, {});
   const paidCount = textDateFiltered.filter((o) => o.paid).length;
   const byCreated = sortMode === "objednane_desc";
   const filteredOrders = textDateFiltered
     .filter((o) => fStatus === "all" || (fStatus === "open" ? (o.status === "new" || o.status === "confirmed") : o.status === fStatus))
-    .filter((o) => fPaid === "all" || (fPaid === "paid" ? o.paid : !o.paid))
+    .filter((o) => fPaid === "all" || (fPaid === "paid" ? o.paid : !o.paid && o.price > 0))
     .sort((a, b) => {
       if (sortMode === "objednane_desc") return (b.createdAt || "").localeCompare(a.createdAt || "");
       if (sortMode === "termin_desc") return `${b.date}${b.time}`.localeCompare(`${a.date}${a.time}`);
@@ -2316,7 +2410,7 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
     filteredOrders.forEach((o) => rows.push([
       o.date, o.time, o.doctor || "", usgStatuses[o.status].label, o.paid ? "áno" : "nie", o.patient.name,
       o.patient.birthNumber || o.patient.birthDate || "", o.patient.phone, o.patient.email,
-      o.exam.label, o.price, o.hasReferral ? "áno" : "nie", o.variableSymbol || "", o.id, o.statusNote || "",
+      o.exam.label, o.price == null ? "" : String(o.price).replace(".", ","), o.hasReferral ? "áno" : "nie", o.variableSymbol || "", o.id, o.statusNote || "",
     ]));
     const csv = rows.map((r) => r.map(csvCell).join(";")).join("\n");
     saveFile("\ufeff" + csv, `usg-objednavky-${toISODate(new Date())}.csv`);
@@ -2379,26 +2473,46 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
         o.exam.reason ? `Pozn.: ${o.exam.reason}` : "", o.createdBy ? `zadal(a) ručne ${o.createdBy}` : "", o.notifyPatient === false ? "bez SMS / e-mailov" : ""],
     })),
   });
-  const printDay = (iso) => printDayProgram(dayProgram(iso));
-  const exportDay = (iso) => exportDayProgram(dayProgram(iso));
+  const printDay = (iso) => { if (confirmStale(loadError, loadedAt)) printDayProgram(dayProgram(iso)); };
+  const exportDay = (iso) => { if (confirmStale(loadError, loadedAt)) exportDayProgram(dayProgram(iso)); };
 
   const week = Array.from({ length: 7 }, (_, i) => daySegmentsFor(shiftIso(weekStart, i)));
   const daySeg = daySegmentsFor(selectedDate);
 
   // zavrie všetky voľné 5-min bunky jedného bloku naraz
-  const doCloseSegment = (iso, cellTimes) => run(async () => {
-    if (onCloseSlots) { await onCloseSlots(iso, cellTimes); return; } // jeden dotaz namiesto N (audit UX 1)
-    for (const t of cellTimes) await onCloseSlot(iso, t);
-  }, "Voľný blok zatvorený.");
+  const doCloseSegment = (iso, cellTimes) => {
+    if (!window.confirm(`Zavrieť voľný blok ${cellTimes[0]}–${addMinutes(cellTimes[cellTimes.length - 1], BASE_SLOT_MIN)} (${formatDateHuman(iso)})?`)) return;
+    run(async () => {
+      if (onCloseSlots) { await onCloseSlots(iso, cellTimes); return; } // jeden dotaz namiesto N (audit UX 1)
+      for (const t of cellTimes) await onCloseSlot(iso, t);
+    }, "Voľný blok zatvorený.");
+  };
 
   const handleOpenWindow = () => {
-    run(() => onOpenWindow({
-      dateFrom: winFrom, dateTo: winTo,
-      timeFrom: winTimeFrom, timeTo: winTimeTo,
-      doctor: winDoctor,
-      skipWeekends: winSkipWeekends,
-    }), "Termíny otvorené a uložené.");
-    setSelectedDate(winFrom);
+    const days = winFrom && winTo && winFrom <= winTo ? Math.round((new Date(`${winTo}T12:00:00`) - new Date(`${winFrom}T12:00:00`)) / 86400000) + 1 : 0;
+    if (days > 14 && !window.confirm(`Otvoriť termíny v rozsahu ${days} dní (${formatDateHuman(winFrom)} – ${formatDateHuman(winTo)})?`)) return;
+    run(async () => {
+      await onOpenWindow({
+        dateFrom: winFrom, dateTo: winTo,
+        timeFrom: winTimeFrom, timeTo: winTimeTo,
+        doctor: winDoctor,
+        skipWeekends: winFrom !== winTo && winSkipWeekends, // jeden vybraný deň sa otvorí, aj keď je sobota
+      });
+      setSelectedDate(winFrom >= todayIso ? winFrom : todayIso);
+    }, "Termíny otvorené a uložené.");
+  };
+
+  // otvoriť objednávku z prehľadu: kalendár má detail pod dňom; lekár kalendár nemá → hľadanie podľa čísla
+  const openOrder = (o) => {
+    if (role !== "lekar") { setSelectedDate(o.date); setDayDetailId(o.id); setTab("calendar"); return; }
+    setFText(o.id); setFStatus("all"); setFPaid("all"); setFDate(""); setTab("orders");
+  };
+  const goOrders = ({ status = "open", paid = "all", date = "" } = {}) => { setFStatus(status); setFPaid(paid); setFDate(date); setFText(""); setTab("orders"); };
+  const goTo = (id) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  // lekár nemôže zapísať platbu ani zmeniť lekára (databáza to odmietne) — tlačidlá sa mu neukážu
+  const card = {
+    onSetStatus: doSetStatus, onSetPaid: role === "lekar" ? null : doSetPaid, onReschedule: doReschedule, freeSlotsFor: reschedStartsFor,
+    onOpenAttachment: doOpenAttachment, doctors: settings.doctors, onChangeDoctor: role === "lekar" ? null : doChangeDoctor, onUpdatePatient,
   };
 
   // Záložky podľa roly: superadmin všetko; sestra bez štatistiky a
@@ -2431,7 +2545,9 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
 
   return (
     <div className="space-y-5">
-      <div className="flex md:flex-wrap gap-2 overflow-x-auto md:overflow-visible pb-1 -mx-1 px-1">
+      <LoadGate ready={loaded.orders} loadError={loadError} loadedAt={loadedAt} onReload={onReload}>
+      <div className="flex flex-col-reverse md:flex-row md:items-start gap-2">
+      <div className="flex md:flex-wrap gap-2 overflow-x-auto md:overflow-visible pb-1 -mx-1 px-1 md:flex-1 min-w-0">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -2441,11 +2557,12 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
             {t.label}
           </button>
         ))}
-        {actionBusy && <span className="self-center text-xs text-muted">ukladám…</span>}
-        {onAddStaffOrder && (
-          <button type="button" onClick={() => (addOpen ? setAddOpen(null) : openAdd(view === "calendar" ? { date: selectedDate } : {}))}
-            className="shrink-0 whitespace-nowrap md:ml-auto px-4 py-2 rounded-lg text-sm font-semibold bg-white border border-brand text-brand hover:bg-brand-soft" data-testid="staff-add-open">+ Pridať pacienta</button>
-        )}
+        {actionBusy && <span className="self-center text-xs text-muted shrink-0">ukladám…</span>}
+      </div>
+      {onAddStaffOrder && (
+        <button type="button" onClick={() => (addOpen ? setAddOpen(null) : openAdd(view === "calendar" ? { date: selectedDate } : {}))}
+          className="shrink-0 whitespace-nowrap px-4 py-2 rounded-lg text-sm font-semibold bg-white border border-brand text-brand hover:bg-brand-soft" data-testid="staff-add-open">+ Pridať pacienta</button>
+      )}
       </div>
       {addOpen && onAddStaffOrder && (
         <div ref={addRef} className="scroll-mt-20">
@@ -2456,12 +2573,12 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
         </div>
       )}
       {actionError && (
-        <div className="bg-red-900/70 border border-danger/40 text-white text-sm font-semibold p-3 rounded-lg">
+        <div className="bg-danger-soft border border-danger/40 text-danger text-sm font-semibold p-3 rounded-lg" role="alert">
           ⚠ Akcia zlyhala: {actionError}
         </div>
       )}
       {actionInfo && (
-        <div className="bg-emerald-900/60 border border-success/40 text-white text-sm font-semibold p-3 rounded-lg">
+        <div className="bg-success-soft border border-success/40 text-success text-sm font-semibold p-3 rounded-lg" role="status">
           ✓ {actionInfo}
         </div>
       )}
@@ -2469,19 +2586,15 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
       {view === "overview" && (
         <div className="space-y-5">
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
-            <StatTile label="dnešný program" value={todayProgram.length} accent="text-brand" />
-            <StatTile label="na potvrdenie" value={pendingPaid.length} accent="text-success" />
-            <StatTile label="čakajú na platbu" value={pendingUnpaid.length} accent="text-warn" />
-            <StatTile label="nezaplatené" value={unpaidCount} accent="text-warn" />
-            <StatTile label="objednaní — 7 dní" value={next7} accent="text-brand" />
+            <StatTile id="today" label="dnešný program" value={todayProgram.length} accent="text-brand" onClick={() => goOrders({ date: todayIso })} />
+            <StatTile id="confirm" label="na potvrdenie" value={pendingPaid.length} accent="text-success" onClick={() => goTo("usg-na-potvrdenie")} />
+            <StatTile id="waiting-payment" label="čakajú na platbu" value={pendingUnpaid.length} accent="text-warn" onClick={() => goTo("usg-na-platbu")} />
+            <StatTile id="unpaid" label="nezaplatené" value={unpaidCount} accent="text-warn" onClick={() => goOrders({ paid: "unpaid" })} />
+            <StatTile id="week" label="objednaní — 7 dní" value={next7} accent="text-brand" />
           </div>
 
-          {isSupabase && ["superadmin", "sestra"].includes(role) && (
-            <PaymentsCheck onCheckPayments={onCheckPayments} />
-          )}
-
           <div>
-            <div className="flex items-center justify-between gap-2 mb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <h3 className="text-lg font-semibold text-brand">Dnešný program — {formatDateHuman(todayIso)}</h3>
               <span className="flex flex-wrap items-center justify-end gap-1.5">
                 <DelaySms clinic="usg" demoRows={orders.filter((o) => o.date === todayIso).map((o) => ({ phone: o.patient.phone, status: o.status, notify: o.notifyPatient !== false, requestedBy: "" }))} />
@@ -2489,42 +2602,56 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
               </span>
             </div>
             {todayProgram.length === 0
-              ? <p className="text-muted bg-white border border-line p-4 rounded-lg">Dnes nie sú objednaní žiadni pacienti.</p>
+              ? <p className="text-muted bg-white border border-line p-4 rounded-lg">{settledToday.length > 0 ? "Všetci dnešní pacienti sú vybavení." : "Dnes nie sú objednaní žiadni pacienti."}</p>
               : (
                 <div className="space-y-2">
                   {todayProgram.map((o) => (
-                    <div key={o.id} className={`flex flex-wrap items-center gap-x-3 gap-y-1 bg-page border border-line border-l-4 ${orderTone(o).accent} rounded-lg px-4 py-2`}>
-                      <span className="font-mono font-semibold text-lg text-brand w-16">{o.time}</span>
-                      <div className="flex-1 min-w-0">
-                        <p className="font-semibold truncate">{o.patient.name} <span className="text-muted text-xs">{formatBirth(o.patient)}</span></p>
-                        <p className="text-xs text-muted truncate">{o.exam.label}{o.doctor && ` · ${o.doctor}`}</p>
-                      </div>
+                    <TodayRow key={o.id} order={o} onOpen={openOrder}>
                       <PaidBadge order={o} />
                       <ArrivedBadge order={o} />
-                      <span className={`${usgStatuses[o.status].badge} text-xs font-semibold px-2 py-1 rounded-lg shrink-0`}>{usgStatuses[o.status].label}</span>
+                      <StatusBadge order={o} />
                       {o.status === "confirmed" && (
-                        <button onClick={() => doSetStatus(o.id, "done")} className="bg-brand hover:bg-brand-dark text-white text-xs font-semibold px-2 py-1 rounded-lg shrink-0">Vykonané</button>
+                        <button onClick={() => doSetStatus(o.id, "done")} className="bg-brand hover:bg-brand-dark text-white text-xs font-semibold px-3 py-1.5 rounded-lg shrink-0">Vykonané</button>
                       )}
-                    </div>
+                    </TodayRow>
                   ))}
                 </div>
               )}
+            {settledToday.length > 0 && (
+              <details className="mt-2 text-sm" data-testid="settled-today">
+                <summary className="cursor-pointer select-none font-semibold text-muted">Dnes vybavení ({settledToday.length}) — keď ste sa pomýlili, vráťte ich</summary>
+                <div className="space-y-2 mt-2">
+                  {settledToday.map((o) => (
+                    <TodayRow key={o.id} order={o} onOpen={openOrder} tone="bg-white" muted>
+                      <StatusBadge order={o} />
+                      <button onClick={() => doSetStatus(o.id, "confirmed")} className="bg-soft hover:bg-line text-ink text-xs font-semibold px-3 py-1.5 rounded-lg shrink-0">Vrátiť</button>
+                    </TodayRow>
+                  ))}
+                </div>
+              </details>
+            )}
           </div>
 
-          <div>
+          <UnclosedPast canManage onStatus={(id, st) => onSetStatus(id, st)} onOpen={(r) => openOrder(r.order)}
+            rows={unclosed.map((o) => ({ id: o.id, date: o.date, time: o.time, name: o.patient.name, exam: o.exam.label, doctor: o.doctor, order: o }))} />
+
+          <div id="usg-na-potvrdenie" className="scroll-mt-20">
             <h3 className="text-lg font-semibold text-success mb-2">Zaplatené — pripravené na potvrdenie ({pendingPaid.length})</h3>
             {pendingPaid.length === 0
               ? <p className="text-muted bg-white border border-line p-4 rounded-lg">Žiadna zaplatená žiadosť nečaká na potvrdenie.</p>
-              : <div className="space-y-3">{pendingPaid.map((o) => (<UsgOrderCard key={o.id} order={o} onSetStatus={doSetStatus} onSetPaid={doSetPaid} onReschedule={doReschedule} freeSlotsFor={reschedStartsFor} onOpenAttachment={doOpenAttachment} doctors={settings.doctors} onChangeDoctor={doChangeDoctor} onUpdatePatient={onUpdatePatient} />))}</div>}
+              : <div className="space-y-3">{pendingPaid.map((o) => (<UsgOrderCard key={o.id} order={o} {...card} />))}</div>}
           </div>
 
-          <div>
+          <div id="usg-na-platbu" className="scroll-mt-20">
             <h3 className="text-lg font-semibold text-warn mb-2">Zadané — čakajú na platbu ({pendingUnpaid.length})</h3>
-            <p className="text-xs text-muted mb-2">Platby z účtu sa párujú automaticky každú minútu; tlačidlom „Overiť platby" vyššie stiahnete stav hneď.</p>
             {pendingUnpaid.length === 0
               ? <p className="text-muted bg-white border border-line p-4 rounded-lg">Žiadna žiadosť nečaká na platbu.</p>
-              : <div className="space-y-3">{pendingUnpaid.map((o) => (<UsgOrderCard key={o.id} order={o} onSetStatus={doSetStatus} onSetPaid={doSetPaid} onReschedule={doReschedule} freeSlotsFor={reschedStartsFor} onOpenAttachment={doOpenAttachment} doctors={settings.doctors} onChangeDoctor={doChangeDoctor} onUpdatePatient={onUpdatePatient} />))}</div>}
+              : <div className="space-y-3">{pendingUnpaid.map((o) => (<UsgOrderCard key={o.id} order={o} {...card} />))}</div>}
           </div>
+
+          {isSupabase && ["superadmin", "sestra"].includes(role) && (
+            <PaymentsCheck onCheckPayments={onCheckPayments} />
+          )}
         </div>
       )}
 
@@ -2539,36 +2666,18 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
               : (
                 <div className="space-y-2">
                   {waitingRoom.map((o) => (
-                    <div key={o.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-success-soft border border-line border-l-4 border-l-success rounded-lg px-4 py-2.5">
-                      <span className="font-mono font-semibold text-lg text-brand w-16">{o.time}</span>
-                      <div className="flex-1 min-w-0 basis-44">
-                        <p className="font-semibold truncate">{o.patient.name} <span className="text-muted text-xs">{formatBirth(o.patient)}</span></p>
-                        <p className="text-xs text-muted truncate">{o.exam.label}{o.doctor && ` · ${o.doctor}`}</p>
-                      </div>
-                      {Array.isArray(o.attachments) && o.attachments.length > 0 && (
-                        <span className="flex flex-wrap gap-1 shrink-0">
-                          {o.attachments.map((a, i) => (
-                            <button
-                              key={i}
-                              onClick={() => doOpenAttachment(a)}
-                              title={a.name}
-                              className="bg-brand-soft hover:bg-line text-brand text-xs font-semibold px-2 py-1 rounded-lg transition-colors"
-                            >
-                              📎 žiadanka
-                            </button>
-                          ))}
-                        </span>
-                      )}
+                    <TodayRow key={o.id} order={o} onOpen={openOrder} tone="bg-success-soft">
+                      <ReferralFiles order={o} onOpen={doOpenAttachment} />
                       <ArrivedBadge order={o} />
                       <PaidBadge order={o} />
-                      <span className={`${usgStatuses[o.status].badge} text-xs font-semibold px-2 py-1 rounded-lg shrink-0`}>{usgStatuses[o.status].label}</span>
+                      <StatusBadge order={o} />
                       {o.status === "new" && (
                         <button onClick={() => doSetStatus(o.id, "confirmed")} className="bg-success hover:bg-success/90 text-white text-xs font-semibold px-3 py-1.5 rounded-lg shrink-0">Potvrdiť</button>
                       )}
                       {o.status === "confirmed" && (
                         <button onClick={() => doSetStatus(o.id, "done")} className="bg-brand hover:bg-brand-dark text-white text-xs font-semibold px-3 py-1.5 rounded-lg shrink-0">Vykonané</button>
                       )}
-                    </div>
+                    </TodayRow>
                   ))}
                 </div>
               )}
@@ -2582,29 +2691,11 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
               : (
                 <div className="space-y-2">
                   {expectedToday.map((o) => (
-                    <div key={o.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-white border border-line rounded-lg px-4 py-2 opacity-80">
-                      <span className="font-mono font-semibold text-lg text-muted w-16">{o.time}</span>
-                      <div className="flex-1 min-w-0 basis-44">
-                        <p className="font-semibold truncate">{o.patient.name} <span className="text-muted text-xs">{formatBirth(o.patient)}</span></p>
-                        <p className="text-xs text-muted truncate">{o.exam.label}{o.doctor && ` · ${o.doctor}`}</p>
-                      </div>
-                      {Array.isArray(o.attachments) && o.attachments.length > 0 && (
-                        <span className="flex flex-wrap gap-1 shrink-0">
-                          {o.attachments.map((a, i) => (
-                            <button
-                              key={i}
-                              onClick={() => doOpenAttachment(a)}
-                              title={a.name}
-                              className="bg-brand-soft hover:bg-line text-brand text-xs font-semibold px-2 py-1 rounded-lg transition-colors"
-                            >
-                              📎 žiadanka
-                            </button>
-                          ))}
-                        </span>
-                      )}
+                    <TodayRow key={o.id} order={o} onOpen={openOrder} tone="bg-white" muted>
+                      <ReferralFiles order={o} onOpen={doOpenAttachment} />
                       <PaidBadge order={o} />
-                      <span className={`${usgStatuses[o.status].badge} text-xs font-semibold px-2 py-1 rounded-lg shrink-0`}>{usgStatuses[o.status].label}</span>
-                    </div>
+                      <StatusBadge order={o} />
+                    </TodayRow>
                   ))}
                 </div>
               )}
@@ -2797,7 +2888,7 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
               return (
                 <div className="mt-3 scroll-mt-24" ref={dayDetailRef}>
                   <p className="text-xs text-muted mb-1">Detail objednávky — {o.time}</p>
-                  <UsgOrderCard order={o} onSetStatus={doSetStatus} onSetPaid={doSetPaid} onReschedule={doReschedule} freeSlotsFor={reschedStartsFor} onOpenAttachment={doOpenAttachment} doctors={settings.doctors} onChangeDoctor={doChangeDoctor} onUpdatePatient={onUpdatePatient} />
+                  <UsgOrderCard order={o} {...card} />
                 </div>
               );
             })()}
@@ -2828,7 +2919,7 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
             <span className="text-xs text-muted mr-1">Platba:</span>
             <FilterChip active={fPaid === "all"} onClick={() => setFPaid("all")} label="Všetko" />
             <FilterChip active={fPaid === "paid"} onClick={() => setFPaid("paid")} label={`Zaplatené (${paidCount})`} />
-            <FilterChip active={fPaid === "unpaid"} onClick={() => setFPaid("unpaid")} label={`Nezaplatené (${textDateFiltered.length - paidCount})`} />
+            <FilterChip active={fPaid === "unpaid"} onClick={() => setFPaid("unpaid")} label={`Nezaplatené (${textDateFiltered.filter((o) => !o.paid && o.price > 0).length})`} />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs text-muted">{filteredOrders.length} objednávok</p>
@@ -2859,7 +2950,7 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
                       {byCreated ? "Objednané " : ""}{formatDateHuman(day.date)} — {day.items.length} {day.items.length === 1 ? "objednávka" : day.items.length < 5 ? "objednávky" : "objednávok"}
                     </h4>
                     <div className="space-y-3">
-                      {day.items.map((o) => (<UsgOrderCard key={o.id} order={o} onSetStatus={doSetStatus} onSetPaid={doSetPaid} onReschedule={doReschedule} freeSlotsFor={reschedStartsFor} onOpenAttachment={doOpenAttachment} doctors={settings.doctors} onChangeDoctor={doChangeDoctor} onUpdatePatient={onUpdatePatient} />))}
+                      {day.items.map((o) => (<UsgOrderCard key={o.id} order={o} {...card} />))}
                     </div>
                   </div>
                 ))}
@@ -2884,7 +2975,10 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
         <UsersTab onListStaff={onListStaff} onSetStaffRole={onSetStaffRole} onRemoveStaffRole={onRemoveStaffRole} doctors={doctors} />
       )}
 
-      {view === "settings" && (
+      {view === "settings" && !(loaded.settings && loaded.pricelist) && (
+        <p className="text-center text-muted py-10" role="status">Nastavenia sa ešte nenačítali. {loadError ? "Skúste stránku obnoviť." : "Chvíľu počkajte…"}</p>
+      )}
+      {view === "settings" && loaded.settings && loaded.pricelist && (
         <div className="space-y-5">
           {/* denný program e-mailom sestrám (denny-program-001) — záložka Nastavenia je len pre superadmina */}
           <DayMailSettings clinic="usg" />
@@ -3009,7 +3103,6 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
             </div>
             <button
               onClick={() => run(() => onSaveSettings({
-                doctors: normalizeDoctors(settings.doctors),
                 referralFrom: referralFromDraft,
                 smsVerify: smsVerifyDraft,
               }), "Nastavenia platby uložené.")}
@@ -3046,7 +3139,6 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
             </div>
             <button
               onClick={() => run(() => onSaveSettings({
-                doctors: normalizeDoctors(settings.doctors),
                 invoiceName: invDraft.name.trim(),
                 invoiceAddress: invDraft.address.trim(),
                 invoiceIco: invDraft.ico.trim(),
@@ -3067,6 +3159,7 @@ const AdminView = ({ orders, openSlots, settings, pricelist, onOpenWindow, onClo
           </div>
         </div>
       )}
+      </LoadGate>
     </div>
   );
 };

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { BirthDateInput, insuranceOptions } from "./booking.jsx";
 import { inputCls, labelCls, Btn, Callout } from "./ui.jsx";
 import { showToast } from "./toast.jsx";
+import { phoneProblem } from "./phone.js";
 
 // Úprava údajov pacienta v existujúcej objednávke (USG, angio, CT) — personál doplní alebo
 // opraví meno, dátum narodenia, telefón, e-mail a poisťovňu; pri ručne zadanej objednávke
@@ -47,7 +48,8 @@ export function PatientEdit({ value, canEditReason = false, reasonLabel = "Pozn�
     const e = {};
     if (f.name.trim().length < 3) e.name = "Zadajte meno a priezvisko.";
     if (!f.birthDate && hadBirth) e.birthDate = "Zadajte dátum narodenia (DD.MM.RRRR).";
-    if (f.phone.replace(/\D/g, "").length < 9 || f.phone.trim().length > 30) e.phone = "Zadajte telefónne číslo (napr. 0949 123 456).";
+    // nezmenené číslo neblokuje opravu iných údajov (staršie záznamy môžu mať iný tvar)
+    if (f.phone.trim() !== (value.phone || "").trim() && (phoneProblem(f.phone) || f.phone.trim().length > 30)) e.phone = phoneProblem(f.phone) || "Zadajte telefónne číslo (napr. 0949 123 456).";
     if (f.email.trim() && (f.email.trim().length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(f.email.trim()))) e.email = "E-mail nie je platný — opravte ho alebo nechajte pole prázdne.";
     setErrors(e);
     return Object.keys(e).length === 0;

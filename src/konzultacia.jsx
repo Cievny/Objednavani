@@ -3,6 +3,7 @@ import { guardFor, ensureHumanPass, prewarmHumanPass, honeypotProps } from "./bo
 import { inputCls, labelCls, Btn, Card, Callout } from "./ui.jsx";
 import { RED_FLAGS, TOPICS, REGIONS, classify, topicById } from "./triaz.js";
 import { consultApi } from "./konzultacieData.js";
+import { phoneProblem } from "./phone.js";
 import { BigHero, IconChat, NEW_LOOK } from "./hero.jsx";
 
 // Konzultácia — verejný triážny formulár (odkaz z Instagramu, #/konzultacia).
@@ -20,7 +21,13 @@ const choiceCls = (on, err) => `w-full text-left text-sm font-semibold px-3 py-2
 const Err = ({ msg }) => (msg ? <p className="text-xs text-danger mt-1" role="alert" data-konz-err>{msg}</p> : null);
 const H = ({ n, children }) => <h2 className="text-base font-semibold text-brand mb-3"><span className="inline-flex items-center justify-center w-6 h-6 mr-2 rounded-full bg-brand text-white text-xs">{n}</span>{children}</h2>;
 
-function Urgent({ call155, className = "" }) {
+function Urgent({ call155, soon = false, className = "" }) {
+  if (soon) return (
+    <Callout tone="warn" role="alert" className={`text-base ${className}`} data-testid="konz-soon">
+      <b>S týmto nečakajte na odpoveď z formulára.</b>{" "}
+      Objednajte sa k lekárovi v najbližších dňoch (všeobecný lekár, angiológ alebo cievny chirurg). Ak sa stav náhle zhorší, volajte <a href="tel:155" className="font-bold underline">155</a>.
+    </Callout>
+  );
   return (
     <Callout tone="danger" role="alert" className={`text-base ${className}`} data-testid="konz-urgent">
       <b>Toto môže byť akútny stav — nečakajte na odpoveď z tohto formulára.</b>{" "}
@@ -55,7 +62,8 @@ export default function ConsultForm() {
   const clear = (k) => setErrs((x) => { if (!x[k]) return x; const n = { ...x }; delete n[k]; return n; });
   const t = topicById(topic);
   const triage = useMemo(() => classify({ topic, answers, flags }), [topic, answers, flags]);
-  const urgent = triage.category === "akutne";
+  const urgent = triage.advice === "dnes";
+  const soon = triage.advice === "skoro";
   const ct = CONTACTS.find((c) => c.id === contactType);
 
   const toggleFlag = (id) => { setNoFlags(false); clear("flags"); setFlags((f) => (f.includes(id) ? f.filter((x) => x !== id) : [...f, id])); };
@@ -74,6 +82,8 @@ export default function ConsultForm() {
     if (!/^\d{4}$/.test(birthYear) || y < 1900 || y > year) er.birthYear = "Zadajte rok narodenia (napr. 1958).";
     if (!ct) er.contactType = "Vyberte, kam vám máme odpovedať.";
     else if (!contact.trim()) er.contact = `Zadajte ${ct.field.toLowerCase()}.`;
+    else if (ct.id === "sms" && phoneProblem(contact)) er.contact = phoneProblem(contact);
+    else if (ct.id === "email" && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(contact.trim())) er.contact = "Skontrolujte e-mailovú adresu (napr. meno@priklad.sk).";
     if (!consent) er.consent = "Bez súhlasu žiadosť nemôžeme prijať.";
     setErrs(er);
     if (Object.keys(er).length) {
@@ -86,7 +96,7 @@ export default function ConsultForm() {
       guardFor({ hp, startedAt: startedAt.current });
       await ensureHumanPass();
       const id = await consultApi.submit({ initials, birthYear: y, region, topic, answers, flags, note: note.trim(), contactType, contact: contact.trim(), consent });
-      setDone({ id, via: ct.done, urgent, call155: triage.call155 });
+      setDone({ id, via: ct.done, urgent, soon, call155: triage.call155 });
       requestAnimationFrame(() => topRef.current?.scrollIntoView({ block: "start" }));
     } catch (err) { setMsg(err?.message || String(err)); } finally { setBusy(false); }
   };
@@ -107,6 +117,7 @@ export default function ConsultForm() {
     return (
       <div ref={topRef} className="space-y-4">
         {done.urgent && <Urgent call155={done.call155} />}
+        {done.soon && <Urgent soon />}
         <Card className="text-center space-y-2" data-testid="konz-done">
           <h1 className="text-xl font-semibold text-success">Ďakujeme, žiadosť sme prijali</h1>
           <p className="text-ink">Prečíta si ju lekár a odpovieme vám <b>{done.via}</b> — spravidla do niekoľkých pracovných dní.</p>
@@ -191,6 +202,7 @@ export default function ConsultForm() {
             ))}
           </div>
           {urgent && flags.length === 0 && <Urgent call155={false} className="mt-4" />}
+          {soon && <Urgent soon className="mt-4" />}
         </Card>
       )}
 
