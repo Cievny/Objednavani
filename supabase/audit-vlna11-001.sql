@@ -788,3 +788,5 @@ begin
 end $$;
 
 select 'AUDIT-VLNA11-001: OK' as vysledok, fio_diag() as banka;
+
+-- KONIEC SKRIPTU (tento riadok je len poznámka, nič nerobí) 
