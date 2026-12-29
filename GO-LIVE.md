@@ -35,7 +35,7 @@ treba dokončiť body nižšie.
 
 ## 3. Supabase — nastavenia a skripty
 
-- [ ] **v146 — veľký audit a úvodný prehľad správy (26. 12. 2026) — len beta; treba skript:** spustiť
+- [x] **v146 — veľký audit a úvodný prehľad správy (26. 12. 2026) — na ostrej 29. 12. 2026, skript spustený:**
       `supabase/audit-vlna11-001.sql` (idempotentné; editor ukáže `AUDIT-VLNA11-001: OK` a stav banky). Aplikácia funguje
       aj pred spustením, len „Stav systému" v prehľade povie, že skript chýba. Skript: banka (dlhšie čakanie na odpoveď,
       30 dní dozadu, rozlíšenie výpadku a neplatného kľúča), platby na zrušenú alebo zaplatenú objednávku a s inou sumou
